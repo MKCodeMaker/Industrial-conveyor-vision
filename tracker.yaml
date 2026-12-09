@@ -1,0 +1,15 @@
+# ByteTrack configuration verified against ultralytics==8.4.231
+# Supported keys from ultralytics/cfg/trackers/bytetrack.yaml
+tracker_type: bytetrack
+# First-stage high-confidence association threshold
+track_high_thresh: 0.25
+# Second-stage low-confidence association threshold (keep >= DetectorConfig.conf_threshold)
+track_low_thresh: 0.10
+# Minimum confidence required to initialize a brand-new track
+new_track_thresh: 0.25
+# Keep lost tracks alive across temporary occlusions / missed detections (frames)
+track_buffer: 30
+# IoU/cost matching threshold for association
+match_thresh: 0.80
+# Fuse detection confidence with IoU score to stabilize weak detections
+fuse_score: True

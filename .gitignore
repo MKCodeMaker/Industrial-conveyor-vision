@@ -1,0 +1,72 @@
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Python caches and test artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# Model weights and exports
+*.pt
+*.pth
+*.onnx
+*.onnx.data
+*.engine
+*.tflite
+*.weights
+*.safetensors
+*.ckpt
+*.h5
+yolo*.pt
+runs/
+
+# Generated outputs and logs
+output/*
+!output/.gitkeep
+*.log
+*.jsonl
+*.csv
+
+# Large video files (keep raw footage untracked)
+*.mp4
+*.avi
+*.mkv
+*.mov
+*.ts
+*.webm
+*.m4v
+*.flv
+*.wmv
+videos/*
+!videos/.gitkeep
+
+# Calibration and local runtime state
+calibration.json
+
+# Credentials, environment secrets, and local configs
+.env
+.env.*
+*credentials*
+*secret*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+
+# IDE and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

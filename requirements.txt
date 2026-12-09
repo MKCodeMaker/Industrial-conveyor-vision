@@ -1,0 +1,12 @@
+# Core runtime dependencies verified on Python 3.13.5 (Windows x64, CPU-only baseline)
+opencv-python==5.1.0.95
+numpy==2.5.5
+PyYAML==6.0.4
+ultralytics==8.4.231
+torch==2.15.0
+torchvision==0.29.2
+lap==0.5.14
+
+# Optional ONNX optimization dependencies (deferred to Stage 9).
+# Install separately when optimizing/benchmarking ONNX Runtime:
+#   pip install onnx onnxruntime

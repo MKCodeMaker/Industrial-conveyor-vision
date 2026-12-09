@@ -1,0 +1,17 @@
+{
+  "venvPath": ".",
+  "venv": ".venv",
+  "pythonVersion": "3.13",
+  "pythonPlatform": "Windows",
+  "include": [
+    "*.py",
+    "tests"
+  ],
+  "exclude": [
+    ".venv",
+    "output",
+    "data",
+    "videos",
+    "__pycache__"
+  ]
+}
