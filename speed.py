@@ -73,6 +73,18 @@ def _calibration_signature(
     if calib is None:
         return ("none", direction)
     mode_val = getattr(calib.mode, "value", str(calib.mode))
+    pts = tuple(
+        (round(float(p[0]), 4), round(float(p[1]), 4))
+        for p in (getattr(calib, "pixel_points", ()) or ())
+    )
+    h_raw = getattr(calib, "homography", None)
+    if h_raw is not None:
+        try:
+            h_tuple: tuple[float, ...] | None = tuple(round(float(v), 8) for v in h_raw.ravel())
+        except Exception:
+            h_tuple = None
+    else:
+        h_tuple = None
     return (
         mode_val,
         calib.speed_units.value,
@@ -81,6 +93,12 @@ def _calibration_signature(
         getattr(calib, "source_identity", ""),
         getattr(calib, "viewpoint_fingerprint", None),
         getattr(calib, "coordinate_convention", ""),
+        pts,
+        getattr(calib, "length_cm", None),
+        getattr(calib, "width_cm", None),
+        getattr(calib, "distance_cm", None),
+        getattr(calib, "scale_cm_per_px", None),
+        h_tuple,
     )
 
 
@@ -264,12 +282,17 @@ class BottleSpeedEstimator:
             conf *= 0.85
         return max(0.0, min(1.0, conf))
 
+    def _calibration_id(self) -> str:
+        return f"{hash(self._calib_sig)}"
+
     def _compute_relative_speed(
         self,
         bottle_value: float | None,
         bottle_status: SpeedStatus,
+        bottle_ts: float,
         belt_estimate: BeltSpeedEstimate | None,
         belt_axis: Point2D | None,
+        belt_calibration_id: str | None = None,
     ) -> float | None:
         if bottle_value is None or bottle_status not in (SpeedStatus.VALID, SpeedStatus.STATIONARY):
             return None
@@ -281,15 +304,33 @@ class BottleSpeedEstimator:
             return None
         if belt_estimate.units != self._units:
             return None
+        if not math.isfinite(belt_estimate.age_seconds) or belt_estimate.age_seconds < 0.0:
+            return None
         if belt_estimate.age_seconds > self.config.stale_after_seconds:
             return None
-        if belt_axis is not None:
-            b_axis = _normalize_dir(belt_axis)
-            align = (
-                b_axis[0] * self._belt_direction[0] + b_axis[1] * self._belt_direction[1]
-            )
-            if align < 0.99:
+        if belt_estimate.timestamp is not None:
+            if not math.isfinite(belt_estimate.timestamp):
                 return None
+            if abs(bottle_ts - belt_estimate.timestamp) > self.config.stale_after_seconds:
+                return None
+
+        # Require explicit verified axis alignment (never assume compatibility when missing).
+        eff_axis = belt_axis if belt_axis is not None else belt_estimate.axis
+        if eff_axis is None:
+            return None
+        try:
+            b_axis = _normalize_dir(eff_axis)
+        except ValueError:
+            return None
+        align = b_axis[0] * self._belt_direction[0] + b_axis[1] * self._belt_direction[1]
+        if align < 0.99:
+            return None
+
+        # When calibration identity is supplied on either side, verify exact match.
+        eff_belt_calib = belt_calibration_id if belt_calibration_id is not None else belt_estimate.calibration_id
+        if eff_belt_calib is not None and eff_belt_calib != self._calibration_id():
+            return None
+
         return float(bottle_value - belt_estimate.value)
 
     def _make_unavailable(
@@ -323,6 +364,10 @@ class BottleSpeedEstimator:
         while len(self._tracks) > self._max_tracks:
             self._tracks.popitem(last=False)
 
+    @property
+    def calibration_id(self) -> str:
+        return self._calibration_id()
+
     def update(
         self,
         tracks: list[Track],
@@ -331,6 +376,7 @@ class BottleSpeedEstimator:
         discontinuity: bool = False,
         world_points: Mapping[Any, Point2D] | None = None,
         belt_axis: Point2D | None = None,
+        belt_calibration_id: str | None = None,
     ) -> dict[int, SpeedEstimate]:
         """Update per-bottle velocity estimates for the current frame."""
         if not math.isfinite(timestamp):
@@ -365,15 +411,21 @@ class BottleSpeedEstimator:
             if state is not None:
                 self._tracks.move_to_end(key)
 
-            # Predicted / lost tracks never add observed samples.
+            # Predicted / lost tracks never add observed samples and must clear stop dwell.
             if trk.status != TrackStatus.OBSERVED:
                 if state is None:
                     results[trk.track_id] = self._make_unavailable(
                         SpeedStatus.UNKNOWN, f"unobserved_track_{trk.status.value}"
                     )
                     continue
+                state.stop_candidate_since = None
                 state.last_seen_ts = timestamp
                 age = timestamp - state.last_observed_ts
+                if not math.isfinite(age) or age < 0.0:
+                    results[trk.track_id] = self._make_unavailable(
+                        SpeedStatus.UNKNOWN, "invalid_measurement_age", sample_count=len(state.samples)
+                    )
+                    continue
                 if age > self.config.stale_after_seconds:
                     est = self._make_unavailable(
                         SpeedStatus.STALE,
@@ -387,12 +439,6 @@ class BottleSpeedEstimator:
                     SpeedStatus.VALID,
                     SpeedStatus.STATIONARY,
                 ):
-                    rel = self._compute_relative_speed(
-                        state.last_estimate.value,
-                        state.last_estimate.status,
-                        belt_estimate,
-                        belt_axis,
-                    )
                     est = SpeedEstimate(
                         value=state.last_estimate.value,
                         units=self._units,
@@ -401,7 +447,8 @@ class BottleSpeedEstimator:
                         age_seconds=age,
                         sample_count=len(state.samples),
                         reason=f"held_during_short_gap{approx_suffix}",
-                        relative_to_belt=rel,
+                        relative_to_belt=None,
+                        is_held=True,
                     )
                     results[trk.track_id] = est
                 else:
@@ -418,10 +465,14 @@ class BottleSpeedEstimator:
             if wpt is None:
                 if state is not None:
                     state.last_seen_ts = timestamp
+                    state.stop_candidate_since = None
+                age_val = (timestamp - state.last_observed_ts) if state else 0.0
+                if not math.isfinite(age_val) or age_val < 0.0:
+                    age_val = 0.0
                 results[trk.track_id] = self._make_unavailable(
                     SpeedStatus.UNKNOWN,
                     err_reason or "unavailable_world_point",
-                    age_seconds=(timestamp - state.last_observed_ts) if state else 0.0,
+                    age_seconds=age_val,
                     sample_count=len(state.samples) if state else 0,
                 )
                 continue
@@ -495,7 +546,8 @@ class BottleSpeedEstimator:
                         SpeedStatus.UNKNOWN, "reset_after_persistent_jump", sample_count=1
                     )
                 else:
-                    # Isolated outlier: keep prior clean history uncontaminated.
+                    # Isolated outlier: keep prior clean history uncontaminated, pause dwell.
+                    state.stop_candidate_since = None
                     est = self._make_unavailable(
                         SpeedStatus.UNKNOWN,
                         "outlier_displacement_rejected",
@@ -553,7 +605,9 @@ class BottleSpeedEstimator:
                 reason = f"ok{approx_suffix}"
 
             conf = self._compute_confidence(win_count, rms_resid, trk.confidence)
-            rel = self._compute_relative_speed(val, status, belt_estimate, belt_axis)
+            rel = self._compute_relative_speed(
+                val, status, timestamp, belt_estimate, belt_axis, belt_calibration_id
+            )
 
             est = SpeedEstimate(
                 value=val,
@@ -581,7 +635,13 @@ class BottleSpeedEstimator:
         if state is None:
             return self._make_unavailable(SpeedStatus.UNKNOWN, "unknown_track")
         if timestamp is not None:
-            age = max(0.0, timestamp - state.last_observed_ts)
+            if not math.isfinite(timestamp):
+                return self._make_unavailable(SpeedStatus.UNKNOWN, "non_finite_timestamp")
+            age = timestamp - state.last_observed_ts
+            if not math.isfinite(age) or age < 0.0:
+                return self._make_unavailable(
+                    SpeedStatus.UNKNOWN, "invalid_negative_age", sample_count=len(state.samples)
+                )
             if age > self.config.stale_after_seconds:
                 return self._make_unavailable(
                     SpeedStatus.STALE,

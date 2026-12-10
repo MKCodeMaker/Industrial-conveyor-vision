@@ -189,6 +189,7 @@ class SpeedEstimate:
     sample_count: int = 0
     reason: str = ""
     relative_to_belt: float | None = None
+    is_held: bool = False
 
 
 @dataclass(frozen=True)
@@ -203,6 +204,9 @@ class BeltSpeedEstimate:
     inlier_count: int = 0
     method: str = "none"
     reason: str = ""
+    axis: Point2D | None = None
+    calibration_id: str | None = None
+    timestamp: float | None = None
 
 
 @dataclass(frozen=True)

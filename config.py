@@ -136,12 +136,14 @@ class GeometryConfig:
         (0.95, 0.69),
         (0.05, 0.69),
     )
-    # Visible belt strip used exclusively for surface optical flow (excludes stationary wall and side rail).
+    # Visible belt strip used exclusively for surface optical flow.
+    # Refined from pixel-motion audit of data/conveyor.mp4 (moving belt spans y=229..245 px;
+    # excludes stationary wall y<=228 and stationary metal rail y>=247).
     belt_surface_roi_norm: tuple[Point2D, ...] = (
-        (0.08, 0.655),
-        (0.92, 0.655),
-        (0.92, 0.705),
-        (0.08, 0.705),
+        (0.08, 0.642),
+        (0.92, 0.642),
+        (0.92, 0.680),
+        (0.08, 0.680),
     )
     counting_line_start_norm: Point2D = (0.50, 0.20)
     counting_line_end_norm: Point2D = (0.50, 0.68)
@@ -254,6 +256,7 @@ class SpeedConfig:
 class BeltSpeedConfig:
     min_features: int = 12
     min_inliers: int = 6
+    max_features: int = 80
     box_exclusion_padding_px: int = 12
     fb_error_max_px: float = 1.5
     mad_z_threshold: float = 3.0
@@ -262,14 +265,26 @@ class BeltSpeedConfig:
     ema_alpha: float = 0.30
     stop_threshold_px_s: float = 4.0
     moving_threshold_px_s: float = 10.0
+    slow_threshold_px_s: float = 35.0
     stop_threshold_cm_s: float = 1.0
     moving_threshold_cm_s: float = 2.5
+    slow_threshold_cm_s: float = 8.0
     stop_dwell_seconds: float = 0.5
     stale_after_seconds: float = 0.6
+    lk_win_size: int = 11
+    lk_max_level: int = 1
+    min_feature_distance_px: float = 8.0
+    gftt_quality_level: float = 0.01
+    max_plausible_speed_px_s: float = 2000.0
+    max_plausible_speed_cm_s: float = 500.0
+    max_cross_belt_ratio: float = 0.50
+    min_unoccluded_fraction: float = 0.25
 
     def __post_init__(self) -> None:
         if self.min_features < 4 or self.min_inliers < 3:
             raise ValueError("BeltSpeedConfig feature/inlier minimums too small.")
+        if self.max_features < self.min_features:
+            raise ValueError("BeltSpeedConfig.max_features must be >= min_features.")
         if self.box_exclusion_padding_px < 0:
             raise ValueError("box_exclusion_padding_px must be >= 0.")
         if self.fb_error_max_px <= 0 or self.mad_z_threshold <= 0:
@@ -280,12 +295,22 @@ class BeltSpeedConfig:
             raise ValueError("phase_corr_min_response must be in (0, 1].")
         if not (0.0 < self.ema_alpha <= 1.0):
             raise ValueError("BeltSpeedConfig.ema_alpha must be in (0, 1].")
-        if not (0.0 <= self.stop_threshold_px_s < self.moving_threshold_px_s):
-            raise ValueError("Belt px/s stop threshold must be < moving threshold.")
-        if not (0.0 <= self.stop_threshold_cm_s < self.moving_threshold_cm_s):
-            raise ValueError("Belt cm/s stop threshold must be < moving threshold.")
+        if not (0.0 <= self.stop_threshold_px_s < self.moving_threshold_px_s <= self.slow_threshold_px_s):
+            raise ValueError("Belt px/s thresholds must satisfy 0 <= stop < moving <= slow.")
+        if not (0.0 <= self.stop_threshold_cm_s < self.moving_threshold_cm_s <= self.slow_threshold_cm_s):
+            raise ValueError("Belt cm/s thresholds must satisfy 0 <= stop < moving <= slow.")
         if self.stop_dwell_seconds < 0 or self.stale_after_seconds <= 0:
             raise ValueError("Invalid BeltSpeedConfig timing thresholds.")
+        if self.lk_win_size < 5 or self.lk_win_size % 2 == 0:
+            raise ValueError("lk_win_size must be an odd integer >= 5.")
+        if self.lk_max_level < 0:
+            raise ValueError("lk_max_level must be >= 0.")
+        if self.min_feature_distance_px < 1.0 or not (0.0 < self.gftt_quality_level < 1.0):
+            raise ValueError("Invalid GFTT feature selection thresholds.")
+        if self.max_plausible_speed_px_s <= 0 or self.max_plausible_speed_cm_s <= 0:
+            raise ValueError("Max plausible belt speed thresholds must be > 0.")
+        if self.max_cross_belt_ratio <= 0 or not (0.0 < self.min_unoccluded_fraction <= 1.0):
+            raise ValueError("Invalid cross-belt ratio or min_unoccluded_fraction.")
 
 
 @dataclass

@@ -269,13 +269,17 @@ def test_outlier_rejection_recovery_missing_predicted_and_long_gap() -> None:
     assert out_rec[1].status == SpeedStatus.VALID
     assert out_rec[1].value == pytest.approx(100.0, abs=5.0)
 
-    # Predicted/lost observations never become STATIONARY (0.0); become STALE past stale_after_seconds.
+    # Predicted/lost observations never become STATIONARY (0.0), set is_held=True,
+    # and become STALE past stale_after_seconds.
     out_pred1 = est.update([_trk(1, cx=132.0, status=TrackStatus.PREDICTED)], timestamp=0.32)
     assert out_pred1[1].status != SpeedStatus.STATIONARY
+    assert out_pred1[1].is_held is True
+    assert out_pred1[1].relative_to_belt is None
     out_stale = est.update([_trk(1, cx=150.0, status=TrackStatus.LOST)], timestamp=0.70)
     assert out_stale[1].status == SpeedStatus.STALE
     assert out_stale[1].value is None
     assert est.get_estimate(1, timestamp=0.70).status == SpeedStatus.STALE
+    assert est.get_estimate(1, timestamp=0.05).reason == "invalid_negative_age"
 
     # Returning observed after long gap (> stale_after_seconds) resets history cleanly to UNKNOWN.
     out_ret = est.update([_trk(1, cx=200.0, status=TrackStatus.OBSERVED)], timestamp=0.90)
@@ -295,7 +299,7 @@ def test_session_id_reuse_calibration_switch_and_relative_speed() -> None:
     assert out_s1[1].status == SpeedStatus.UNKNOWN
     assert out_s1[1].sample_count == 1
 
-    # Valid matching BeltSpeedEstimate produces exact relative_to_belt.
+    # Valid matching BeltSpeedEstimate with explicit axis & calibration_id produces exact relative_to_belt.
     for i in range(1, 6):
         belt_ok = BeltSpeedEstimate(
             value=60.0,
@@ -303,6 +307,9 @@ def test_session_id_reuse_calibration_switch_and_relative_speed() -> None:
             state=BeltState.MOVING,
             confidence=0.9,
             age_seconds=0.05,
+            axis=(1.0, 0.0),
+            calibration_id=est.calibration_id,
+            timestamp=0.30 + i * 0.04,
         )
         out = est.update(
             [_trk(1, cx=400.0 + i * 4.0, session_id="session-1")],
@@ -310,14 +317,21 @@ def test_session_id_reuse_calibration_switch_and_relative_speed() -> None:
             belt_estimate=belt_ok,
         )
     assert out[1].status == SpeedStatus.VALID
+    assert out[1].is_held is False
     assert out[1].value == pytest.approx(100.0, abs=1.0)
     assert out[1].relative_to_belt == pytest.approx(40.0, abs=1.0)
 
-    # Mismatched units, UNKNOWN belt state, stale belt, or misaligned axis -> relative_to_belt is None.
+    # Missing belt_axis, mismatched units, UNKNOWN belt state, stale/negative/NaN age,
+    # mismatched calibration_id, stale belt timestamp, or misaligned axis -> relative_to_belt is None.
     for bad_belt, axis in [
-        (BeltSpeedEstimate(60.0, SpeedUnits.CM_PER_S, BeltState.MOVING, 0.9, 0.05), None),
-        (BeltSpeedEstimate(None, SpeedUnits.PX_PER_S, BeltState.UNKNOWN, 0.0, 0.05), None),
-        (BeltSpeedEstimate(60.0, SpeedUnits.PX_PER_S, BeltState.MOVING, 0.9, 1.5), None),
+        (BeltSpeedEstimate(60.0, SpeedUnits.PX_PER_S, BeltState.MOVING, 0.9, 0.05), None),
+        (BeltSpeedEstimate(60.0, SpeedUnits.CM_PER_S, BeltState.MOVING, 0.9, 0.05, axis=(1.0, 0.0)), None),
+        (BeltSpeedEstimate(None, SpeedUnits.PX_PER_S, BeltState.UNKNOWN, 0.0, 0.05, axis=(1.0, 0.0)), None),
+        (BeltSpeedEstimate(60.0, SpeedUnits.PX_PER_S, BeltState.MOVING, 0.9, 1.5, axis=(1.0, 0.0)), None),
+        (BeltSpeedEstimate(60.0, SpeedUnits.PX_PER_S, BeltState.MOVING, 0.9, -0.1, axis=(1.0, 0.0)), None),
+        (BeltSpeedEstimate(60.0, SpeedUnits.PX_PER_S, BeltState.MOVING, 0.9, math.nan, axis=(1.0, 0.0)), None),
+        (BeltSpeedEstimate(60.0, SpeedUnits.PX_PER_S, BeltState.MOVING, 0.9, 0.05, axis=(1.0, 0.0), calibration_id="other"), None),
+        (BeltSpeedEstimate(60.0, SpeedUnits.PX_PER_S, BeltState.MOVING, 0.9, 0.05, axis=(1.0, 0.0), timestamp=0.01), None),
         (BeltSpeedEstimate(60.0, SpeedUnits.PX_PER_S, BeltState.MOVING, 0.9, 0.05), (0.0, 1.0)),
     ]:
         out_bad_rel = est.update(
@@ -327,6 +341,41 @@ def test_session_id_reuse_calibration_switch_and_relative_speed() -> None:
             belt_axis=axis,
         )
         assert out_bad_rel[1].relative_to_belt is None
+
+    # Changing homography/dimensions at SAME resolution/source/mode must still reset history.
+    pts1 = [(180.0, 130.0), (460.0, 130.0), (550.0, 300.0), (90.0, 300.0)]
+    cal1 = BeltCalibration.from_four_points(pts1, 120.0, 60.0, (640, 360), source_identity="camA")
+    cal2 = BeltCalibration.from_four_points(pts1, 240.0, 60.0, (640, 360), source_identity="camA")
+    est_cal = BottleSpeedEstimator(SpeedConfig(units=SpeedUnits.CM_PER_S), calibration=cal1)
+    for i in range(5):
+        est_cal.update([_trk(1, cx=250.0 + i * 5.0, bottom_y=215.0)], timestamp=i * 0.05)
+    assert est_cal.active_track_count == 1
+    est_cal.set_calibration(cal2)
+    assert est_cal.active_track_count == 0
+
+
+def test_unobserved_frames_pause_stationary_dwell_timer() -> None:
+    cfg = SpeedConfig(
+        units=SpeedUnits.PX_PER_S,
+        min_observed_samples=4,
+        stop_threshold_px_s=6.0,
+        stop_dwell_seconds=0.35,
+        stale_after_seconds=0.5,
+    )
+    est = BottleSpeedEstimator(cfg)
+    # 4 stationary observations (t=0.00..0.12) start dwell at t=0.12.
+    for i in range(4):
+        est.update([_trk(1, cx=200.0)], timestamp=i * 0.04)
+
+    # Gap of predicted frames up to t=0.52 (0.40s elapsed > 0.35s dwell, but unobserved!).
+    for t in (0.16, 0.30, 0.50):
+        out_p = est.update([_trk(1, cx=200.0, status=TrackStatus.PREDICTED)], timestamp=t)
+        assert out_p[1].status != SpeedStatus.STATIONARY
+
+    # Single observed frame at t=0.52 (dt=0.40 <= 0.50) must restart dwell from 0.52, NOT confirm immediately.
+    out_obs = est.update([_trk(1, cx=200.0, status=TrackStatus.OBSERVED)], timestamp=0.52)
+    assert out_obs[1].status == SpeedStatus.VALID
+    assert out_obs[1].status != SpeedStatus.STATIONARY
 
     # Switching calibration resets active history cleanly.
     approx = BeltCalibration.from_two_points((0.0, 200.0), (200.0, 200.0), 100.0, (640, 360))
