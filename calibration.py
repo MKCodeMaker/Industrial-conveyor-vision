@@ -576,22 +576,86 @@ class BeltCalibration:
         if not isinstance(data, dict) or "mode" not in data or "processed_size" not in data:
             raise CalibrationError(f"Malformed calibration schema in {in_path}")
 
+        version = data.get("version")
+        if version != 1 or isinstance(version, bool):
+            raise CalibrationError(f"Unsupported or missing calibration schema version: {version!r}")
+
         try:
             mode = CalibrationMode(str(data["mode"]))
         except ValueError as exc:
             raise CalibrationError(f"Unsupported calibration mode: {data.get('mode')!r}") from exc
 
         proc_raw = data["processed_size"]
-        if not isinstance(proc_raw, list) or len(proc_raw) != 2:
+        if (
+            not isinstance(proc_raw, list)
+            or len(proc_raw) != 2
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in proc_raw)
+        ):
             raise CalibrationError("Invalid processed_size in calibration JSON.")
+        if not all(math.isfinite(float(v)) for v in proc_raw):
+            raise CalibrationError("Non-finite processed_size in calibration JSON.")
         proc_size = (int(proc_raw[0]), int(proc_raw[1]))
         if proc_size[0] <= 0 or proc_size[1] <= 0:
             raise CalibrationError(f"Non-positive processed_size in calibration JSON: {proc_size}")
 
-        pixel_pts = tuple((float(p[0]), float(p[1])) for p in data.get("pixel_points", []))
-        phys = data.get("physical_dimensions_cm") or {}
+        raw_pts = data.get("pixel_points", [])
+        if not isinstance(raw_pts, list):
+            raise CalibrationError("pixel_points must be a list in calibration JSON.")
+        parsed_pts: list[Point2D] = []
+        for idx, pt in enumerate(raw_pts):
+            if (
+                not isinstance(pt, (list, tuple))
+                or len(pt) != 2
+                or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in pt)
+            ):
+                raise CalibrationError(f"Invalid pixel_points[{idx}] entry in calibration JSON.")
+            x, y = float(pt[0]), float(pt[1])
+            if not (math.isfinite(x) and math.isfinite(y)):
+                raise CalibrationError(f"Non-finite pixel_points[{idx}] entry in calibration JSON.")
+            parsed_pts.append((x, y))
+        pixel_pts = tuple(parsed_pts)
+
+        phys = data.get("physical_dimensions_cm")
+        if phys is not None and not isinstance(phys, dict):
+            raise CalibrationError("physical_dimensions_cm must be an object or null in calibration JSON.")
+        phys = phys or {}
+
         dir_raw = data.get("world_belt_direction", [1.0, 0.0])
-        world_dir = (float(dir_raw[0]), float(dir_raw[1]))
+        if (
+            not isinstance(dir_raw, (list, tuple))
+            or len(dir_raw) != 2
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in dir_raw)
+        ):
+            raise CalibrationError("Invalid world_belt_direction in calibration JSON.")
+        dx_dir, dy_dir = float(dir_raw[0]), float(dir_raw[1])
+        if not (math.isfinite(dx_dir) and math.isfinite(dy_dir)):
+            raise CalibrationError("Non-finite world_belt_direction in calibration JSON.")
+        dir_norm = math.hypot(dx_dir, dy_dir)
+        if dir_norm <= 1e-9:
+            raise CalibrationError("world_belt_direction must be non-zero in calibration JSON.")
+        world_dir = (dx_dir / dir_norm, dy_dir / dir_norm)
+
+        expected_speed_units = (
+            SpeedUnits.PX_PER_S.value if mode == CalibrationMode.UNCALIBRATED else SpeedUnits.CM_PER_S.value
+        )
+        if "speed_units" in data and data["speed_units"] != expected_speed_units:
+            raise CalibrationError(
+                f"Inconsistent speed_units {data['speed_units']!r} for mode {mode.value!r}."
+            )
+
+        val_err_raw = data.get("validation_error_cm")
+        if val_err_raw is not None:
+            if isinstance(val_err_raw, bool) or not isinstance(val_err_raw, (int, float)):
+                raise CalibrationError("Invalid validation_error_cm type in calibration JSON.")
+            val_err_f = float(val_err_raw)
+            if not (math.isfinite(val_err_f) and val_err_f >= 0.0):
+                raise CalibrationError(f"Invalid validation_error_cm value: {val_err_raw!r}")
+        else:
+            val_err_f = None
+
+        raw_meta = data.get("metadata")
+        if raw_meta is not None and not isinstance(raw_meta, dict):
+            raise CalibrationError("metadata must be a JSON object when provided.")
 
         H: NDArray[np.float64] | None = None
         H_inv: NDArray[np.float64] | None = None
@@ -605,27 +669,93 @@ class BeltCalibration:
             hi_raw = data.get("inverse_homography_matrix")
             if h_raw is None or hi_raw is None or len(pixel_pts) != 4:
                 raise CalibrationError("4-point homography file is missing matrix or pixel_points.")
-            H = np.asarray(h_raw, dtype=np.float64)
-            H_inv = np.asarray(hi_raw, dtype=np.float64)
+            try:
+                H = np.asarray(h_raw, dtype=np.float64)
+                H_inv = np.asarray(hi_raw, dtype=np.float64)
+            except (TypeError, ValueError) as exc:
+                raise CalibrationError(f"Malformed homography matrix entries: {exc}") from exc
             if H.shape != (3, 3) or H_inv.shape != (3, 3):
                 raise CalibrationError("Homography matrices must have shape (3, 3).")
             if not (np.all(np.isfinite(H)) and np.all(np.isfinite(H_inv))):
                 raise CalibrationError("Homography matrices contain non-finite values.")
-            if abs(float(np.linalg.det(H))) < 1e-12:
-                raise CalibrationError("Loaded homography matrix is singular.")
-            length_cm = float(phys["length_cm"])
-            width_cm = float(phys["width_cm"])
-            if length_cm <= 0.0 or width_cm <= 0.0:
-                raise CalibrationError("Loaded physical dimensions must be positive.")
+            if abs(float(np.linalg.det(H))) < 1e-12 or abs(float(np.linalg.det(H_inv))) < 1e-12:
+                raise CalibrationError("Loaded homography or inverse matrix is singular.")
+
+            # Verify H * H_inv == I (scaled invariant check via corner round-trip and normalized product).
+            h_norm_scale = max(1.0, float(np.linalg.norm(H, ord="fro")))
+            hi_norm_scale = max(1.0, float(np.linalg.norm(H_inv, ord="fro")))
+            prod_err = float(np.max(np.abs((H @ H_inv) - np.eye(3))))
+            if prod_err > 1e-3 * max(1.0, h_norm_scale * hi_norm_scale * 1e-3):
+                raise CalibrationError(
+                    f"Loaded forward and inverse homographies are inconsistent (max |H*H_inv - I| = {prod_err:.3e})."
+                )
+
+            if "length_cm" not in phys or "width_cm" not in phys:
+                raise CalibrationError("4-point homography JSON is missing length_cm or width_cm.")
+            l_raw, w_raw = phys["length_cm"], phys["width_cm"]
+            if (
+                isinstance(l_raw, bool)
+                or isinstance(w_raw, bool)
+                or not isinstance(l_raw, (int, float))
+                or not isinstance(w_raw, (int, float))
+            ):
+                raise CalibrationError("length_cm and width_cm must be numeric.")
+            length_cm = float(l_raw)
+            width_cm = float(w_raw)
+            if not (math.isfinite(length_cm) and length_cm > 0.0 and math.isfinite(width_cm) and width_cm > 0.0):
+                raise CalibrationError("Loaded physical dimensions must be finite and positive.")
+
+            # Verify loaded geometry is non-degenerate and consistent with loaded matrices.
+            rebuilt = cls.from_four_points(
+                pixel_pts,
+                length_cm=length_cm,
+                width_cm=width_cm,
+                processed_size=proc_size,
+            )
+            src_arr = np.asarray(pixel_pts, dtype=np.float64)
+            expected_world = np.array(
+                [[0.0, 0.0], [length_cm, 0.0], [length_cm, width_cm], [0.0, width_cm]],
+                dtype=np.float64,
+            )
+            mapped_world = rebuilt._apply_homography(src_arr, H)
+            corner_err = float(np.max(np.linalg.norm(mapped_world - expected_world, axis=1)))
+            if corner_err > 0.5:
+                raise CalibrationError(
+                    f"Loaded homography is inconsistent with pixel_points/dimensions (corner err={corner_err:.3f} cm)."
+                )
+            mapped_back = rebuilt._apply_homography(expected_world, H_inv)
+            back_err = float(np.max(np.linalg.norm(mapped_back - src_arr, axis=1)))
+            if back_err > 1.0:
+                raise CalibrationError(
+                    f"Loaded inverse homography is inconsistent with pixel_points/dimensions (back err={back_err:.3f} px)."
+                )
 
         elif mode == CalibrationMode.SCALE_2PT_APPROX:
             scale_raw = data.get("scale_cm_per_px")
-            if scale_raw is None or len(pixel_pts) != 2:
-                raise CalibrationError("2-point calibration file is missing scale or pixel_points.")
+            if scale_raw is None or len(pixel_pts) != 2 or "distance_cm" not in phys:
+                raise CalibrationError("2-point calibration file is missing scale, distance_cm, or pixel_points.")
+            d_raw = phys["distance_cm"]
+            if (
+                isinstance(scale_raw, bool)
+                or isinstance(d_raw, bool)
+                or not isinstance(scale_raw, (int, float))
+                or not isinstance(d_raw, (int, float))
+            ):
+                raise CalibrationError("2-point scale and distance_cm must be numeric.")
             scale = float(scale_raw)
-            distance_cm = float(phys["distance_cm"])
-            if not (math.isfinite(scale) and scale > 0.0 and distance_cm > 0.0):
+            distance_cm = float(d_raw)
+            if not (math.isfinite(scale) and scale > 0.0 and math.isfinite(distance_cm) and distance_cm > 0.0):
                 raise CalibrationError("Loaded 2-point scale parameters must be finite and positive.")
+            px_dist = math.hypot(
+                pixel_pts[1][0] - pixel_pts[0][0], pixel_pts[1][1] - pixel_pts[0][1]
+            )
+            if px_dist < 10.0:
+                raise CalibrationError("Loaded 2-point pixel separation is too small.")
+            expected_scale = distance_cm / px_dist
+            if abs(scale - expected_scale) > 1e-3 * max(1.0, expected_scale):
+                raise CalibrationError(
+                    f"Loaded 2-point scale ({scale:.6f}) is inconsistent with distance_cm/pixel_points ({expected_scale:.6f})."
+                )
 
         calib = cls(
             mode=mode,
@@ -640,12 +770,10 @@ class BeltCalibration:
             homography=H,
             inverse_homography=H_inv,
             world_belt_direction=world_dir,
-            validation_error_cm=(
-                float(data["validation_error_cm"]) if data.get("validation_error_cm") is not None else None
-            ),
+            validation_error_cm=val_err_f,
             validation_notes=str(data.get("validation_notes", "")),
             viewpoint_fingerprint=data.get("viewpoint_fingerprint"),
-            metadata=dict(data.get("metadata") or {}),
+            metadata=dict(raw_meta or {}),
         )
 
         if expected_processed_size is not None or expected_source_identity is not None or expected_convention is not None or frame is not None:

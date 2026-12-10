@@ -207,6 +207,56 @@ def test_persistence_compatibility_and_invalid_files(tmp_path: Path) -> None:
     with pytest.raises(CalibrationError):
         BeltCalibration.load(bad_mat)
 
+    # Unsupported schema version rejected.
+    bad_ver = json.loads(cal_file.read_text(encoding="utf-8"))
+    bad_ver["version"] = 99
+    bad_ver_file = tmp_path / "bad_ver.json"
+    bad_ver_file.write_text(json.dumps(bad_ver), encoding="utf-8")
+    with pytest.raises(CalibrationError):
+        BeltCalibration.load(bad_ver_file)
+
+    # Tampered / inconsistent inverse matrix rejected.
+    bad_inv = json.loads(cal_file.read_text(encoding="utf-8"))
+    bad_inv["inverse_homography_matrix"] = np.eye(3).tolist()
+    bad_inv_file = tmp_path / "bad_inv.json"
+    bad_inv_file.write_text(json.dumps(bad_inv), encoding="utf-8")
+    with pytest.raises(CalibrationError):
+        BeltCalibration.load(bad_inv_file)
+
+    # Matrix inconsistent with persisted physical dimensions rejected.
+    bad_dims = json.loads(cal_file.read_text(encoding="utf-8"))
+    bad_dims["physical_dimensions_cm"] = {"length_cm": 999.0, "width_cm": 60.0}
+    bad_dims_file = tmp_path / "bad_dims.json"
+    bad_dims_file.write_text(json.dumps(bad_dims), encoding="utf-8")
+    with pytest.raises(CalibrationError):
+        BeltCalibration.load(bad_dims_file)
+
+    # Zero world_belt_direction or malformed pixel_points rejected cleanly as CalibrationError.
+    bad_dir = json.loads(cal_file.read_text(encoding="utf-8"))
+    bad_dir["world_belt_direction"] = [0.0, 0.0]
+    bad_dir_file = tmp_path / "bad_dir.json"
+    bad_dir_file.write_text(json.dumps(bad_dir), encoding="utf-8")
+    with pytest.raises(CalibrationError):
+        BeltCalibration.load(bad_dir_file)
+
+    bad_pts = json.loads(cal_file.read_text(encoding="utf-8"))
+    bad_pts["pixel_points"] = [[180.0], [460.0, 130.0], [550.0, 300.0], [90.0, 300.0]]
+    bad_pts_file = tmp_path / "bad_pts.json"
+    bad_pts_file.write_text(json.dumps(bad_pts), encoding="utf-8")
+    with pytest.raises(CalibrationError):
+        BeltCalibration.load(bad_pts_file)
+
+    # Inconsistent 2-point scale vs distance_cm rejected.
+    approx = BeltCalibration.from_two_points((100.0, 200.0), (500.0, 200.0), 100.0, (640, 360))
+    approx_file = tmp_path / "approx.json"
+    approx.save(approx_file)
+    bad_approx = json.loads(approx_file.read_text(encoding="utf-8"))
+    bad_approx["scale_cm_per_px"] = 0.90  # contradicts 100 / 400 = 0.25
+    bad_approx_file = tmp_path / "bad_approx.json"
+    bad_approx_file.write_text(json.dumps(bad_approx), encoding="utf-8")
+    with pytest.raises(CalibrationError):
+        BeltCalibration.load(bad_approx_file)
+
 
 def test_two_point_approximate_scale_and_uncalibrated_fallback() -> None:
     approx = BeltCalibration.from_two_points(
