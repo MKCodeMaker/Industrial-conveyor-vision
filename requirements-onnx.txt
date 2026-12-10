@@ -1,0 +1,7 @@
+# Optional Stage 9 ONNX export & CPU runtime dependencies
+# Verified on Python 3.13.5 (Windows x64 CPU) with torch==2.15.0 and ultralytics==8.4.231
+onnx==1.23.2
+onnxruntime==1.32.0
+protobuf==7.37.0
+ml_dtypes==0.7.0
+flatbuffers==25.12.19

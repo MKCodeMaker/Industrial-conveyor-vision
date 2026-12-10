@@ -20,6 +20,7 @@ from collections import deque
 from dataclasses import dataclass, field
 import logging
 from pathlib import Path
+import os
 import time
 from typing import Any
 
@@ -65,6 +66,12 @@ class DetectorMetrics:
         return self.total_latency_ms / self.frames_processed
 
     @property
+    def p50_latency_ms(self) -> float:
+        if not self.recent_latencies_ms:
+            return 0.0
+        return float(np.percentile(np.array(self.recent_latencies_ms, dtype=np.float64), 50))
+
+    @property
     def p95_latency_ms(self) -> float:
         if not self.recent_latencies_ms:
             return 0.0
@@ -98,15 +105,112 @@ class BottleDetectorTracker:
         self._belt_contour = self._build_contour(geometry.belt_polygon)
         self._reset_epoch = 0
         self.metrics = DetectorMetrics()
+        self.backend_name: str = "custom"
+        self.active_weights_path: str = config.weights_path
+        self.fallback_triggered: bool = False
+        self.fallback_reason: str | None = None
+        self._max_cpu_threads = max(1, max_cpu_threads)
 
         if model is None:
-            torch.set_num_threads(max(1, max_cpu_threads))
-            self._model = YOLO(config.weights_path)
+            torch.set_num_threads(self._max_cpu_threads)
+            os.environ.setdefault("OMP_NUM_THREADS", str(self._max_cpu_threads))
+            weights = config.weights_path
+            is_onnx = str(weights).lower().endswith(".onnx")
+            if is_onnx:
+                try:
+                    if not Path(weights).exists():
+                        raise FileNotFoundError(f"ONNX weights file not found: {weights}")
+                    self._configure_onnx_session(weights)
+                    self._model = YOLO(weights, task="detect")
+                    self._attach_onnx_thread_callback(weights)
+                    self.backend_name = "onnxruntime"
+                    self.active_weights_path = str(weights)
+                except Exception as exc:
+                    fb = config.fallback_weights_path
+                    if not fb or not Path(fb).exists() or Path(fb).resolve() == Path(weights).resolve():
+                        raise
+                    self.fallback_triggered = True
+                    self.fallback_reason = f"{type(exc).__name__}: {exc}"
+                    logger.warning(
+                        "ONNX backend failed to initialize (%s); falling back to PyTorch weights %s.",
+                        self.fallback_reason,
+                        fb,
+                    )
+                    self._model = YOLO(fb, task="detect")
+                    self.backend_name = "pytorch_fallback"
+                    self.active_weights_path = str(fb)
+            else:
+                self._model = YOLO(weights)
+                self.backend_name = "pytorch"
+                self.active_weights_path = str(weights)
         else:
             self._model = model
 
-        self.verified_names = self._verify_class_mapping()
+        try:
+            self.verified_names = self._verify_class_mapping()
+        except Exception as exc:
+            if (
+                model is None
+                and str(config.weights_path).lower().endswith(".onnx")
+                and not self.fallback_triggered
+                and config.fallback_weights_path
+                and Path(config.fallback_weights_path).exists()
+            ):
+                self.fallback_triggered = True
+                self.fallback_reason = f"{type(exc).__name__}: {exc}"
+                logger.warning(
+                    "ONNX class-mapping validation failed (%s); falling back to PyTorch weights %s.",
+                    self.fallback_reason,
+                    config.fallback_weights_path,
+                )
+                self._model = YOLO(config.fallback_weights_path, task="detect")
+                self.backend_name = "pytorch_fallback"
+                self.active_weights_path = str(config.fallback_weights_path)
+                self.verified_names = self._verify_class_mapping()
+            else:
+                raise
         self._verify_tracker_alignment()
+
+    def _configure_onnx_session(self, weights_path: str) -> None:
+        """Validate ONNXRuntime CPUExecutionProvider loadability and thread config."""
+        try:
+            import onnxruntime as ort
+        except Exception as exc:
+            raise RuntimeError(f"onnxruntime import failed: {exc}") from exc
+
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = self._max_cpu_threads
+        so.inter_op_num_threads = 1
+        test_sess = ort.InferenceSession(
+            weights_path, sess_options=so, providers=["CPUExecutionProvider"]
+        )
+        del test_sess
+
+    def _attach_onnx_thread_callback(self, weights_path: str) -> None:
+        """Enforce exact CPU intra-op thread count inside Ultralytics AutoBackend ORT session."""
+        target_threads = self._max_cpu_threads
+        bound_done = False
+
+        def _on_predict_start(predictor: Any) -> None:
+            nonlocal bound_done
+            if bound_done:
+                return
+            import onnxruntime as ort
+
+            backend = getattr(predictor, "model", None)
+            sess = getattr(backend, "session", None)
+            if sess is not None:
+                if sess.get_session_options().intra_op_num_threads != target_threads:
+                    so = ort.SessionOptions()
+                    so.intra_op_num_threads = target_threads
+                    so.inter_op_num_threads = 1
+                    backend.session = ort.InferenceSession(
+                        weights_path, sess_options=so, providers=["CPUExecutionProvider"]
+                    )
+                bound_done = True
+
+        if hasattr(self._model, "add_callback"):
+            self._model.add_callback("on_predict_start", _on_predict_start)
 
     @staticmethod
     def _build_contour(polygon: tuple[tuple[float, float], ...]) -> np.ndarray:

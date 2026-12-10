@@ -617,15 +617,16 @@ class BeltSpeedEstimator:
         if pts_prev is None or len(pts_prev) < self.config.min_static_features:
             return False, 0.0, 0
 
-        win = (self.config.lk_win_size, self.config.lk_win_size)
+        cam_win = (max(15, self.config.lk_win_size), max(15, self.config.lk_win_size))
+        cam_levels = max(3, self.config.lk_max_level)
         criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20, 0.03)
         pts_curr, st_fwd, _ = cv2.calcOpticalFlowPyrLK(
-            prev_gray, curr_gray, pts_prev, None, winSize=win, maxLevel=self.config.lk_max_level, criteria=criteria
+            prev_gray, curr_gray, pts_prev, None, winSize=cam_win, maxLevel=cam_levels, criteria=criteria
         )
         if pts_curr is None or st_fwd is None:
             return False, 0.0, 0
         pts_back, st_bwd, _ = cv2.calcOpticalFlowPyrLK(
-            curr_gray, prev_gray, pts_curr, None, winSize=win, maxLevel=self.config.lk_max_level, criteria=criteria
+            curr_gray, prev_gray, pts_curr, None, winSize=cam_win, maxLevel=cam_levels, criteria=criteria
         )
         if pts_back is None or st_bwd is None:
             return False, 0.0, 0

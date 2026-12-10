@@ -107,6 +107,7 @@ class DetectorConfig:
     tracker_config_path: str = "tracker.yaml"
     min_box_area_norm: float = 0.0004
     imgsz: int = 640
+    fallback_weights_path: str | None = "yolo11n.pt"
 
     def __post_init__(self) -> None:
         if not self.weights_path.strip():
