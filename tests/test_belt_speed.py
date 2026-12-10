@@ -422,3 +422,106 @@ def test_calibration_resolution_change_and_memory_stability() -> None:
     assert est._prev_gray is None
     with pytest.raises(ValueError):
         est.update(_pkt(_render_synthetic_frame(tile, 0.0), 10.5, 251))
+
+
+def test_lk_patch_pyramid_support_excludes_adjacent_moving_rails() -> None:
+    # Tight 16 px strip where level-1 pyramid support (radius = 10 px) overlaps outer fake motion.
+    geom = _make_geometry(roi=((60.0, 200.0), (580.0, 200.0), (580.0, 216.0), (60.0, 216.0)))
+    tile = _make_textured_belt_tile()
+    est = BeltSpeedEstimator(BeltSpeedConfig(lk_win_size=11, lk_max_level=1, min_features=6), geom)
+    assert est._lk_patch_radius() == 10
+    assert int(cv2.countNonZero(est._feature_support_mask)) == 0
+
+    for i in range(4):
+        gray = _render_synthetic_frame(tile, belt_offset_px=70.0 * (i * 0.04))
+        est.update(_pkt(gray, i * 0.04, i))
+    assert est.method_counts["lk_flow"] == 0
+
+
+def test_phase_correlation_rejects_periodic_ambiguous_textures() -> None:
+    geom = _make_geometry(roi=((60.0, 232.0), (580.0, 232.0), (580.0, 248.0), (60.0, 248.0)))
+    xs = np.arange(640, dtype=np.float64)
+    ribs0 = np.where((xs % 24) < 6, 220, 60).astype(np.uint8)
+    ribs1 = np.roll(ribs0, 3)
+
+    f0 = np.full((360, 640), 50, dtype=np.uint8)
+    f1 = f0.copy()
+    f0[232:248, :] = np.tile(ribs0, (16, 1))
+    f1[232:248, :] = np.tile(ribs1, (16, 1))
+
+    est = BeltSpeedEstimator(BeltSpeedConfig(min_features=999, max_features=1000), geom)
+    est.update(_pkt(f0, 0.0, 0))
+    out = est.update(_pkt(f1, 0.04, 1))
+    assert out.state == BeltState.UNKNOWN
+    assert out.value is None
+    assert "periodic" in out.reason
+
+
+def test_conservative_camera_motion_detection_and_calibration_invalidation() -> None:
+    world_c = ((140.0, 140.0), (500.0, 140.0), (580.0, 270.0), (60.0, 270.0))
+    calib = BeltCalibration.from_four_points(list(world_c), 120.0, 60.0, (640, 360), source_identity="cam_rig")
+    geom = ProcessedGeometry(
+        width=640,
+        height=360,
+        belt_polygon=((100.0, 110.0), (560.0, 110.0), (560.0, 275.0), (100.0, 275.0)),
+        belt_surface_roi=((160.0, 160.0), (480.0, 160.0), (480.0, 245.0), (160.0, 245.0)),
+        line_start=(320.0, 110.0),
+        line_end=(320.0, 275.0),
+        forward_direction=(1.0, 0.0),
+        dead_zone_px=15.0,
+        min_box_area_px=90.0,
+    )
+    belt_est = BeltSpeedEstimator(BeltSpeedConfig(camera_shift_threshold_px=2.5, ema_alpha=0.7), geom, calibration=calib)
+    bottle_est = BottleSpeedEstimator(SpeedConfig(units=SpeedUnits.CM_PER_S), calibration=calib)
+
+    rng = np.random.default_rng(123)
+    static_bg = rng.integers(30, 180, size=(360, 640), dtype=np.uint8)
+    for x in range(15, 625, 32):
+        cv2.circle(static_bg, (x, 35), 5, 245, -1)
+        cv2.circle(static_bg, (x, 325), 5, 245, -1)
+    belt_tile = _make_textured_belt_tile(w=1280, h=85)
+
+    def compose(belt_shift_px: float, cam_dx: int = 0) -> np.ndarray:
+        frame = static_bg.copy()
+        xs = (np.arange(460, dtype=np.float32) - belt_shift_px) % 1280.0
+        mx = np.tile(xs, (85, 1))
+        my = np.tile(np.arange(85, dtype=np.float32)[:, None], (1, 460))
+        frame[160:245, 100:560] = cv2.remap(belt_tile, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
+        if cam_dx != 0:
+            mat = np.float32([[1.0, 0.0, float(cam_dx)], [0.0, 1.0, 0.0]])
+            frame = cv2.warpAffine(frame, mat, (640, 360), borderMode=cv2.BORDER_REPLICATE)
+        return frame
+
+    # 1. Stationary camera with fast belt & moving bottle -> NO false camera motion alarm.
+    for i in range(6):
+        t = i * 0.04
+        b_trk = Track(1, BoundingBox(200.0 + i * 6.0, 120.0, 245.0 + i * 6.0, 220.0), 0.9, 39, "bottle", TrackStatus.OBSERVED)
+        b_out = belt_est.update(_pkt(compose(60.0 * t, cam_dx=0), t, i), tracks=[b_trk])
+        p_out = bottle_est.update([b_trk], timestamp=t, belt_estimate=b_out, belt_axis=b_out.axis, belt_calibration_id=b_out.calibration_id)
+        assert b_out.camera_motion_detected is False
+        assert b_out.calibration_invalidated is False
+
+    # 2. Global camera pan (+8 px) -> detected from stationary scene, calibration invalidated cleanly.
+    b_trk_pan = Track(1, BoundingBox(236.0, 120.0, 281.0, 220.0), 0.9, 39, "bottle", TrackStatus.OBSERVED)
+    out_pan = belt_est.update(_pkt(compose(60.0 * 0.24, cam_dx=8), 0.24, 6), tracks=[b_trk_pan])
+    p_pan = bottle_est.update([b_trk_pan], timestamp=0.24, belt_estimate=out_pan)
+    assert out_pan.camera_motion_detected is True
+    assert out_pan.calibration_invalidated is True
+    assert out_pan.state == BeltState.UNKNOWN
+    assert out_pan.units == SpeedUnits.CM_PER_S
+    assert p_pan[1].status == SpeedStatus.UNKNOWN
+    assert p_pan[1].units == SpeedUnits.CM_PER_S
+
+    # Subsequent frame keeps calibration invalidated (does not silently emit cm/s).
+    out_after = belt_est.update(_pkt(compose(60.0 * 0.28, cam_dx=8), 0.28, 7), tracks=[b_trk_pan])
+    assert out_after.calibration_invalidated is True
+    assert out_after.state == BeltState.UNKNOWN
+
+    # Supplying fresh calibration after camera settles at cam_dx=8 restores measurement cleanly.
+    belt_est.set_calibration(calib)
+    bottle_est.set_calibration(calib)
+    out_rst = belt_est.update(_pkt(compose(60.0 * 0.32, cam_dx=8), 0.32, 8), tracks=[b_trk_pan])
+    assert out_rst.calibration_invalidated is False
+    out_rst2 = belt_est.update(_pkt(compose(60.0 * 0.36, cam_dx=8), 0.36, 9), tracks=[b_trk_pan])
+    assert out_rst2.calibration_invalidated is False
+    assert out_rst2.camera_motion_detected is False

@@ -325,6 +325,32 @@ def test_session_id_reuse_calibration_switch_and_relative_speed() -> None:
     # mismatched calibration_id, stale belt timestamp, or misaligned axis -> relative_to_belt is None.
     for bad_belt, axis in [
         (BeltSpeedEstimate(60.0, SpeedUnits.PX_PER_S, BeltState.MOVING, 0.9, 0.05), None),
+        (
+            BeltSpeedEstimate(
+                60.0,
+                SpeedUnits.PX_PER_S,
+                BeltState.MOVING,
+                0.9,
+                0.05,
+                axis=(1.0, 0.0),
+                calibration_id=est.calibration_id,
+                timestamp=None,
+            ),
+            None,
+        ),
+        (
+            BeltSpeedEstimate(
+                60.0,
+                SpeedUnits.PX_PER_S,
+                BeltState.MOVING,
+                0.9,
+                0.05,
+                axis=(1.0, 0.0),
+                calibration_id=None,
+                timestamp=0.54,
+            ),
+            None,
+        ),
         (BeltSpeedEstimate(60.0, SpeedUnits.CM_PER_S, BeltState.MOVING, 0.9, 0.05, axis=(1.0, 0.0)), None),
         (BeltSpeedEstimate(None, SpeedUnits.PX_PER_S, BeltState.UNKNOWN, 0.0, 0.05, axis=(1.0, 0.0)), None),
         (BeltSpeedEstimate(60.0, SpeedUnits.PX_PER_S, BeltState.MOVING, 0.9, 1.5, axis=(1.0, 0.0)), None),

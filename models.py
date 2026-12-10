@@ -207,6 +207,8 @@ class BeltSpeedEstimate:
     axis: Point2D | None = None
     calibration_id: str | None = None
     timestamp: float | None = None
+    camera_motion_detected: bool = False
+    calibration_invalidated: bool = False
 
 
 @dataclass(frozen=True)

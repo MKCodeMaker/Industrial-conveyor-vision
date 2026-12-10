@@ -117,9 +117,11 @@ class BeltSpeedEstimator:
         self._feature_support_mask: NDArray[np.uint8] = self._build_support_mask(
             self._base_roi_mask
         )
+        self._static_scene_mask: NDArray[np.uint8] = self._build_static_scene_mask(geometry)
         self._phase_crop_bounds: tuple[int, int, int, int] = self._compute_interior_crop(
             self._base_roi_mask
         )
+        self._calibration_invalidated: bool = False
 
         # Temporal frame state (bounded to 1 previous grayscale image + mask).
         self._prev_gray: NDArray[np.uint8] | None = None
@@ -193,21 +195,29 @@ class BeltSpeedEstimator:
         cv2.fillPoly(mask, [poly], 255)
         return mask
 
+    def _lk_patch_radius(self) -> int:
+        return (self.config.lk_win_size // 2) * (1 << self.config.lk_max_level)
+
     def _build_support_mask(self, base_mask: NDArray[np.uint8]) -> NDArray[np.uint8]:
-        """Erode ROI mask so LK patch support avoids stationary border contamination."""
-        ys, xs = np.where(base_mask > 0)
-        if len(ys) == 0:
+        """Erode ROI mask so LK patch & pyramid support avoid stationary rail and box borders."""
+        radius = self._lk_patch_radius()
+        if radius <= 0:
             return base_mask.copy()
-        roi_h = int(ys.max() - ys.min() + 1)
-        roi_w = int(xs.max() - xs.min() + 1)
-        half_win = self.config.lk_win_size // 2
-        # Adapt vertical erosion cleanly to narrow side-view strips while keeping >= 5 center rows.
-        erode_y = min(half_win, max(1, (roi_h - 5) // 2)) if roi_h >= 7 else 0
-        erode_x = min(half_win, max(1, (roi_w - 16) // 2)) if roi_w >= 20 else 0
-        if erode_y <= 0 and erode_x <= 0:
-            return base_mask.copy()
-        kernel = np.ones((2 * erode_y + 1, 2 * erode_x + 1), dtype=np.uint8)
+        ksize = 2 * radius + 1
+        kernel = np.ones((ksize, ksize), dtype=np.uint8)
         return cv2.erode(base_mask, kernel)
+
+    def _build_static_scene_mask(self, geometry: ProcessedGeometry) -> NDArray[np.uint8]:
+        """Build static scene reference mask strictly outside belt polygon & flow ROI."""
+        dynamic_mask = np.zeros((geometry.height, geometry.width), dtype=np.uint8)
+        belt_poly = np.array(geometry.belt_polygon, dtype=np.int32).reshape((-1, 1, 2))
+        roi_poly = np.array(geometry.belt_surface_roi, dtype=np.int32).reshape((-1, 1, 2))
+        cv2.fillPoly(dynamic_mask, [belt_poly], 255)
+        cv2.fillPoly(dynamic_mask, [roi_poly], 255)
+        margin = max(6, self.config.box_exclusion_padding_px + self._lk_patch_radius())
+        kernel = np.ones((2 * margin + 1, 2 * margin + 1), dtype=np.uint8)
+        dilated = cv2.dilate(dynamic_mask, kernel)
+        return cv2.bitwise_not(dilated)
 
     @staticmethod
     def _compute_interior_crop(base_mask: NDArray[np.uint8]) -> tuple[int, int, int, int]:
@@ -246,8 +256,10 @@ class BeltSpeedEstimator:
         self._base_roi_mask = self._build_roi_mask(geometry)
         self._roi_area_px = max(1, int(cv2.countNonZero(self._base_roi_mask)))
         self._feature_support_mask = self._build_support_mask(self._base_roi_mask)
+        self._static_scene_mask = self._build_static_scene_mask(geometry)
         self._phase_crop_bounds = self._compute_interior_crop(self._base_roi_mask)
         self._calib_sig = _calibration_signature(self._calibration, self._belt_direction, geometry)
+        self._calibration_invalidated = False
         self.reset()
 
     def set_calibration(self, calibration: BeltCalibration | None) -> None:
@@ -261,7 +273,9 @@ class BeltSpeedEstimator:
         self._calibration = calibration
         self._belt_direction = new_dir
         self._units = calibration.speed_units if calibration is not None else SpeedUnits.PX_PER_S
-        if new_sig != self._calib_sig:
+        was_invalidated = self._calibration_invalidated
+        self._calibration_invalidated = False
+        if was_invalidated or new_sig != self._calib_sig:
             self._calib_sig = new_sig
             self.reset()
 
@@ -325,11 +339,12 @@ class BeltSpeedEstimator:
         self,
         prev_gray: NDArray[np.uint8],
         curr_gray: NDArray[np.uint8],
-        combined_support_mask: NDArray[np.uint8],
-        combined_valid_mask: NDArray[np.uint8],
+        prev_support_mask: NDArray[np.uint8],
+        curr_support_mask: NDArray[np.uint8],
         dt: float,
     ) -> tuple[float | None, int, float, str]:
-        """Sparse LK optical flow with FB consistency, endpoint masking, and MAD rejection."""
+        """Sparse LK optical flow with full patch/pyramid support exclusion, FB consistency, and MAD rejection."""
+        combined_support_mask = cv2.bitwise_and(prev_support_mask, curr_support_mask)
         if cv2.countNonZero(combined_support_mask) < 25:
             return None, 0, 0.0, "insufficient_unoccluded_support"
 
@@ -390,10 +405,11 @@ class BeltSpeedEstimator:
             if math.hypot(pbx - p0x, pby - p0y) > self.config.fb_error_max_px:
                 continue
 
+            ix0, iy0 = int(round(p0x)), int(round(p0y))
             ix1, iy1 = int(round(p1x)), int(round(p1y))
-            if ix1 < 0 or ix1 >= w or iy1 < 0 or iy1 >= h:
+            if ix0 < 0 or ix0 >= w or iy0 < 0 or iy0 >= h or prev_support_mask[iy0, ix0] == 0:
                 continue
-            if combined_valid_mask[iy1, ix1] == 0:
+            if ix1 < 0 or ix1 >= w or iy1 < 0 or iy1 >= h or curr_support_mask[iy1, ix1] == 0:
                 continue
 
             w_pair = self._endpoints_to_world((p0x, p0y), (p1x, p1y))
@@ -510,9 +526,46 @@ class BeltSpeedEstimator:
         if not (math.isfinite(sx) and math.isfinite(sy)):
             return None, 0.0, "phase_non_finite_shift"
 
-        # Reject ambiguous large wrap-around shifts on periodic textures.
-        if abs(sx) > 0.35 * (cx1 - cx0) or abs(sy) > 0.45 * (y1 - y0):
+        # Reject ambiguous shifts near window size boundaries.
+        crop_w = cx1 - cx0
+        crop_h = y1 - y0
+        if abs(sx) > 0.35 * crop_w or abs(sy) > 0.45 * crop_h:
             return None, 0.0, "phase_ambiguous_shift"
+
+        # Periodic texture & false-peak rejection via normalized cross-correlation (self + cross).
+        mx = max(12, crop_w // 4)
+        my = 2 if crop_h >= 12 else 0
+        if (crop_w - 2 * mx) >= 16 and (crop_h - 2 * my) >= 6:
+            tmpl = crop_prev[my : crop_h - my, mx : crop_w - mx]
+            self_ncc = cv2.matchTemplate(crop_prev, tmpl, cv2.TM_CCOEFF_NORMED)
+            cross_ncc = cv2.matchTemplate(crop_curr, tmpl, cv2.TM_CCOEFF_NORMED)
+
+            sh_h, sh_w = self_ncc.shape
+            c_peak = float(np.max(cross_ncc))
+            if not math.isfinite(c_peak) or c_peak < self.config.phase_corr_min_ncc:
+                return None, 0.0, "phase_low_ncc"
+
+            # Mask primary peak neighborhood (+/- 5 px horizontally, +/- 2 px vertically) in both maps.
+            cy0, cx0_idx = np.unravel_index(int(np.argmax(cross_ncc)), cross_ncc.shape)
+            cross_masked = cross_ncc.copy()
+            cross_masked[
+                max(0, int(cy0) - 2) : min(sh_h, int(cy0) + 3),
+                max(0, int(cx0_idx) - 5) : min(sh_w, int(cx0_idx) + 6),
+            ] = -1.0
+            c_second = float(np.max(cross_masked))
+
+            self_masked = self_ncc.copy()
+            self_masked[
+                max(0, my - 2) : min(sh_h, my + 3),
+                max(0, mx - 5) : min(sh_w, mx + 6),
+            ] = -1.0
+            s_second = float(np.max(self_masked))
+
+            if (
+                s_second >= self.config.phase_corr_max_periodic_ratio
+                or (c_second / max(c_peak, 1e-6)) >= self.config.phase_corr_max_periodic_ratio
+            ):
+                return None, 0.0, "phase_periodic_ambiguous"
 
         center_px = (0.5 * (cx0 + cx1), 0.5 * (y0 + y1))
         shifted_px = (center_px[0] + sx, center_px[1] + sy)
@@ -538,7 +591,94 @@ class BeltSpeedEstimator:
         conf = max(0.0, min(0.85, float(response)))
         return vel, conf, "ok_phase_corr"
 
-    def _unknown_estimate(self, reason: str, timestamp: float | None) -> BeltSpeedEstimate:
+    def _detect_camera_motion(
+        self,
+        prev_gray: NDArray[np.uint8],
+        curr_gray: NDArray[np.uint8],
+        boxes_prev: Sequence[BoundingBox],
+        boxes_curr: Sequence[BoundingBox],
+    ) -> tuple[bool, float, int]:
+        """Conservatively detect coherent camera motion from stationary scene exterior."""
+        static_mask = self._build_unoccluded_mask(self._static_scene_mask, list(boxes_prev) + list(boxes_curr))
+        static_mask = self._build_support_mask(static_mask)
+        if cv2.countNonZero(static_mask) < 100:
+            return False, 0.0, 0
+        _, std_arr = cv2.meanStdDev(prev_gray, mask=static_mask)
+        if float(std_arr[0, 0]) < self.config.min_texture_std:
+            return False, 0.0, 0
+
+        pts_prev = cv2.goodFeaturesToTrack(
+            prev_gray,
+            maxCorners=40,
+            qualityLevel=self.config.gftt_quality_level,
+            minDistance=max(8.0, self.config.min_feature_distance_px),
+            mask=static_mask,
+        )
+        if pts_prev is None or len(pts_prev) < self.config.min_static_features:
+            return False, 0.0, 0
+
+        win = (self.config.lk_win_size, self.config.lk_win_size)
+        criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20, 0.03)
+        pts_curr, st_fwd, _ = cv2.calcOpticalFlowPyrLK(
+            prev_gray, curr_gray, pts_prev, None, winSize=win, maxLevel=self.config.lk_max_level, criteria=criteria
+        )
+        if pts_curr is None or st_fwd is None:
+            return False, 0.0, 0
+        pts_back, st_bwd, _ = cv2.calcOpticalFlowPyrLK(
+            curr_gray, prev_gray, pts_curr, None, winSize=win, maxLevel=self.config.lk_max_level, criteria=criteria
+        )
+        if pts_back is None or st_bwd is None:
+            return False, 0.0, 0
+
+        h, w = curr_gray.shape[:2]
+        vecs: list[tuple[float, float]] = []
+        for idx in range(len(pts_prev)):
+            if st_fwd[idx, 0] != 1 or st_bwd[idx, 0] != 1:
+                continue
+            p0x, p0y = float(pts_prev[idx, 0, 0]), float(pts_prev[idx, 0, 1])
+            p1x, p1y = float(pts_curr[idx, 0, 0]), float(pts_curr[idx, 0, 1])
+            pbx, pby = float(pts_back[idx, 0, 0]), float(pts_back[idx, 0, 1])
+            if not all(math.isfinite(v) for v in (p0x, p0y, p1x, p1y, pbx, pby)):
+                continue
+            if math.hypot(pbx - p0x, pby - p0y) > self.config.fb_error_max_px:
+                continue
+            ix1, iy1 = int(round(p1x)), int(round(p1y))
+            if ix1 < 0 or ix1 >= w or iy1 < 0 or iy1 >= h:
+                continue
+            if self._static_scene_mask[iy1, ix1] == 0:
+                continue
+            vecs.append((p1x - p0x, p1y - p0y))
+
+        min_inliers = max(4, self.config.min_static_features - 2)
+        if len(vecs) < min_inliers:
+            return False, 0.0, len(vecs)
+
+        arr = np.array(vecs, dtype=np.float64)
+        med_dx = float(np.median(arr[:, 0]))
+        med_dy = float(np.median(arr[:, 1]))
+        resid = np.hypot(arr[:, 0] - med_dx, arr[:, 1] - med_dy)
+        mad_r = float(np.median(resid))
+        sigma_r = 1.4826 * mad_r
+        inliers = int(np.sum(resid <= max(1.0, 3.0 * sigma_r)))
+        inlier_ratio = inliers / float(len(pts_prev))
+        shift_mag = math.hypot(med_dx, med_dy)
+
+        if (
+            inliers >= min_inliers
+            and inlier_ratio >= 0.60
+            and sigma_r <= 1.2
+            and shift_mag >= self.config.camera_shift_threshold_px
+        ):
+            return True, shift_mag, inliers
+        return False, shift_mag, inliers
+
+    def _unknown_estimate(
+        self,
+        reason: str,
+        timestamp: float | None,
+        camera_motion_detected: bool = False,
+        calibration_invalidated: bool = False,
+    ) -> BeltSpeedEstimate:
         self._unknown_count += 1
         self._stop_candidate_since = None
         self._last_flow_vectors = []
@@ -559,6 +699,8 @@ class BeltSpeedEstimator:
             axis=self._belt_direction,
             calibration_id=self.calibration_id,
             timestamp=timestamp if (timestamp is not None and math.isfinite(timestamp)) else None,
+            camera_motion_detected=camera_motion_detected,
+            calibration_invalidated=calibration_invalidated,
         )
         self._state = BeltState.UNKNOWN
         self._last_estimate = est
@@ -604,13 +746,31 @@ class BeltSpeedEstimator:
             self._prev_timestamp = ts
             return self._unknown_estimate("reset_lighting_jump", ts)
 
+        if self._calibration_invalidated:
+            self._prev_gray = gray.copy()
+            self._prev_mask = self._build_unoccluded_mask(self._base_roi_mask, active_boxes)
+            self._prev_boxes = active_boxes
+            self._prev_timestamp = ts
+            return self._unknown_estimate(
+                "calibration_invalidated_camera_motion",
+                ts,
+                camera_motion_detected=False,
+                calibration_invalidated=True,
+            )
+
         if self._calibration is not None and self._calibration.mode != CalibrationMode.UNCALIBRATED:
             ok, reason = self._calibration.check_compatibility(
                 processed_size=(self.geometry.width, self.geometry.height)
             )
             if not ok:
                 self.reset()
-                return self._unknown_estimate(f"calibration_incompatible:{reason}", ts)
+                self._calibration_invalidated = True
+                return self._unknown_estimate(
+                    f"calibration_incompatible:{reason}",
+                    ts,
+                    camera_motion_detected=False,
+                    calibration_invalidated=True,
+                )
 
         curr_mask = self._build_unoccluded_mask(self._base_roi_mask, active_boxes)
 
@@ -634,10 +794,31 @@ class BeltSpeedEstimator:
             self._prev_timestamp = ts
             return self._unknown_estimate("reset_timestamp_gap", ts)
 
-        # Evaluate unoccluded area in BOTH previous and current frames.
+        # Evaluate conservative camera motion from stationary external scene landmarks.
+        cam_moved, cam_shift, cam_inliers = self._detect_camera_motion(
+            self._prev_gray, gray, self._prev_boxes, active_boxes
+        )
+        if cam_moved:
+            self.reset()
+            if self._calibration is not None and self._calibration.mode != CalibrationMode.UNCALIBRATED:
+                self._calibration_invalidated = True
+            self._prev_gray = gray.copy()
+            self._prev_mask = curr_mask
+            self._prev_boxes = active_boxes
+            self._prev_timestamp = ts
+            return self._unknown_estimate(
+                f"camera_motion_detected:shift={cam_shift:.2f}px,inliers={cam_inliers}",
+                ts,
+                camera_motion_detected=True,
+                calibration_invalidated=self._calibration_invalidated,
+            )
+
+        # Evaluate unoccluded area in BOTH previous and current frames, and build eroded
+        # patch/pyramid support masks so rails and occluded borders never enter LK support.
         combined_valid_mask = cv2.bitwise_and(self._prev_mask, curr_mask)
         unoccluded_frac = cv2.countNonZero(combined_valid_mask) / float(self._roi_area_px)
-        combined_support_mask = cv2.bitwise_and(self._feature_support_mask, combined_valid_mask)
+        prev_support_mask = self._build_support_mask(self._prev_mask)
+        curr_support_mask = self._build_support_mask(curr_mask)
 
         prev_gray = self._prev_gray
         prev_boxes = self._prev_boxes
@@ -652,7 +833,7 @@ class BeltSpeedEstimator:
             return self._unknown_estimate("belt_roi_heavily_occluded", ts)
 
         v_raw, inliers, conf, lk_reason = self._estimate_lk_flow(
-            prev_gray, gray, combined_support_mask, combined_valid_mask, dt
+            prev_gray, gray, prev_support_mask, curr_support_mask, dt
         )
         method = "lk_flow"
         reason = lk_reason

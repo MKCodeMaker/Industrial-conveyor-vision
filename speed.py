@@ -143,6 +143,7 @@ class BottleSpeedEstimator:
             # while never silently treating raw pixel coords as cm.
             pass
         self._calib_sig = _calibration_signature(calibration, self._belt_direction)
+        self._calibration_invalidated: bool = False
 
         self._tracks: OrderedDict[tuple[str, int], _TrackSpeedState] = OrderedDict()
         self._last_timestamp: float | None = None
@@ -182,6 +183,7 @@ class BottleSpeedEstimator:
         if new_sig != self._calib_sig:
             self._calib_sig = new_sig
             self.reset()
+        self._calibration_invalidated = False
 
     def _max_plausible_speed(self) -> float:
         return (
@@ -308,11 +310,14 @@ class BottleSpeedEstimator:
             return None
         if belt_estimate.age_seconds > self.config.stale_after_seconds:
             return None
-        if belt_estimate.timestamp is not None:
-            if not math.isfinite(belt_estimate.timestamp):
-                return None
-            if abs(bottle_ts - belt_estimate.timestamp) > self.config.stale_after_seconds:
-                return None
+        if self._calibration_invalidated:
+            return None
+        if belt_estimate.camera_motion_detected or belt_estimate.calibration_invalidated:
+            return None
+        if belt_estimate.timestamp is None or not math.isfinite(belt_estimate.timestamp):
+            return None
+        if abs(bottle_ts - belt_estimate.timestamp) > self.config.stale_after_seconds:
+            return None
 
         # Require explicit verified axis alignment (never assume compatibility when missing).
         eff_axis = belt_axis if belt_axis is not None else belt_estimate.axis
@@ -326,9 +331,9 @@ class BottleSpeedEstimator:
         if align < 0.99:
             return None
 
-        # When calibration identity is supplied on either side, verify exact match.
+        # Require verified matching calibration identity.
         eff_belt_calib = belt_calibration_id if belt_calibration_id is not None else belt_estimate.calibration_id
-        if eff_belt_calib is not None and eff_belt_calib != self._calibration_id():
+        if eff_belt_calib is None or eff_belt_calib != self._calibration_id():
             return None
 
         return float(bottle_value - belt_estimate.value)
@@ -385,6 +390,18 @@ class BottleSpeedEstimator:
                 for trk in tracks
             }
 
+        if belt_estimate is not None and belt_estimate.camera_motion_detected:
+            self.reset()
+        if belt_estimate is not None and belt_estimate.calibration_invalidated:
+            mode_val = (
+                getattr(self._calibration.mode, "value", str(self._calibration.mode))
+                if self._calibration is not None
+                else "uncalibrated"
+            )
+            if mode_val != "uncalibrated":
+                self._calibration_invalidated = True
+                self.reset()
+
         if discontinuity:
             self.reset()
         elif self._last_timestamp is not None and timestamp < self._last_timestamp:
@@ -396,6 +413,14 @@ class BottleSpeedEstimator:
 
         self._last_timestamp = timestamp
         self._evict_expired(timestamp)
+
+        if self._calibration_invalidated:
+            return {
+                trk.track_id: self._make_unavailable(
+                    SpeedStatus.UNKNOWN, "calibration_invalidated_camera_motion"
+                )
+                for trk in tracks
+            }
 
         stop_thresh, start_thresh = self._stop_start_thresholds()
         max_plausible = self._max_plausible_speed()

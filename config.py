@@ -279,6 +279,10 @@ class BeltSpeedConfig:
     max_plausible_speed_cm_s: float = 500.0
     max_cross_belt_ratio: float = 0.50
     min_unoccluded_fraction: float = 0.25
+    camera_shift_threshold_px: float = 2.5
+    min_static_features: int = 8
+    phase_corr_max_periodic_ratio: float = 0.70
+    phase_corr_min_ncc: float = 0.35
 
     def __post_init__(self) -> None:
         if self.min_features < 4 or self.min_inliers < 3:
@@ -311,6 +315,10 @@ class BeltSpeedConfig:
             raise ValueError("Max plausible belt speed thresholds must be > 0.")
         if self.max_cross_belt_ratio <= 0 or not (0.0 < self.min_unoccluded_fraction <= 1.0):
             raise ValueError("Invalid cross-belt ratio or min_unoccluded_fraction.")
+        if self.camera_shift_threshold_px <= 0 or self.min_static_features < 4:
+            raise ValueError("Invalid camera-motion detection thresholds.")
+        if not (0.0 < self.phase_corr_max_periodic_ratio <= 1.0) or not (0.0 < self.phase_corr_min_ncc < 1.0):
+            raise ValueError("Invalid phase-correlation ambiguity/NCC thresholds.")
 
 
 @dataclass
@@ -342,7 +350,9 @@ class OutputConfig:
     output_dir: str = "output"
     output_video_path: str | None = None
     calibration_path: str = "calibration.json"
+    calibration_explicit: bool = False
     log_dir: str = "output/logs"
+    log_prefix: str | None = None
     log_format: str = "jsonl"
     show_display: bool = True
 
@@ -440,6 +450,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--tracker", type=str, help="Path to ByteTrack YAML configuration.")
     parser.add_argument("--calib", type=str, help="Path to perspective calibration JSON.")
     parser.add_argument("--out", type=str, help="Output annotated video path.")
+    parser.add_argument("--log", type=str, help="Log directory or file prefix/path for count & telemetry logs.")
     parser.add_argument("--log-dir", type=str, help="Directory for event/frame logs.")
     parser.add_argument("--log-format", choices=["jsonl", "csv"], help="Log file format.")
     parser.add_argument("--no-display", action="store_true", help="Disable OpenCV preview window.")
@@ -452,6 +463,20 @@ def build_cli_parser() -> argparse.ArgumentParser:
         nargs=4,
         metavar=("X1", "Y1", "X2", "Y2"),
         help="Normalized counting line endpoints in [0, 1].",
+    )
+    parser.add_argument(
+        "--belt-roi",
+        type=float,
+        nargs=8,
+        metavar=("X1", "Y1", "X2", "Y2", "X3", "Y3", "X4", "Y4"),
+        help="Normalized 4-vertex belt surface ROI polygon in [0, 1] for optical flow.",
+    )
+    parser.add_argument(
+        "--bottle-roi",
+        type=float,
+        nargs=8,
+        metavar=("X1", "Y1", "X2", "Y2", "X3", "Y3", "X4", "Y4"),
+        help="Normalized 4-vertex bottle tracking/counting ROI polygon in [0, 1].",
     )
     parser.add_argument(
         "--direction",
@@ -484,8 +509,28 @@ def load_config(argv: Sequence[str] | None = None) -> AppConfig:
         cfg.detector.tracker_config_path = args.tracker
     if args.calib is not None:
         cfg.output.calibration_path = args.calib
+        cfg.output.calibration_explicit = True
     if args.out is not None:
         cfg.output.output_video_path = args.out
+    if args.log is not None:
+        from pathlib import Path
+
+        lp = Path(args.log)
+        if lp.suffix.lower() in {".jsonl", ".csv"}:
+            cfg.output.log_format = lp.suffix.lower().lstrip(".")
+            cfg.output.log_dir = str(lp.parent) if str(lp.parent) else "."
+            cfg.output.log_prefix = lp.stem
+        elif lp.exists() and lp.is_dir():
+            cfg.output.log_dir = str(lp)
+            cfg.output.log_prefix = None
+        else:
+            # Treat directory-like trailing slash or standard directory path as log_dir.
+            if args.log.endswith(("/", "\\")) or "." not in lp.name:
+                cfg.output.log_dir = str(lp)
+                cfg.output.log_prefix = None
+            else:
+                cfg.output.log_dir = str(lp.parent) if str(lp.parent) else "."
+                cfg.output.log_prefix = lp.stem
     if args.log_dir is not None:
         cfg.output.log_dir = args.log_dir
     if args.log_format is not None:
@@ -501,6 +546,12 @@ def load_config(argv: Sequence[str] | None = None) -> AppConfig:
     if args.line is not None:
         cfg.geometry.counting_line_start_norm = (args.line[0], args.line[1])
         cfg.geometry.counting_line_end_norm = (args.line[2], args.line[3])
+    if args.belt_roi is not None:
+        pts = tuple((args.belt_roi[i], args.belt_roi[i + 1]) for i in range(0, 8, 2))
+        cfg.geometry.belt_surface_roi_norm = pts
+    if args.bottle_roi is not None:
+        pts = tuple((args.bottle_roi[i], args.bottle_roi[i + 1]) for i in range(0, 8, 2))
+        cfg.geometry.belt_polygon_norm = pts
     if args.direction is not None:
         cfg.geometry.forward_direction = (args.direction[0], args.direction[1])
 
