@@ -282,14 +282,104 @@ def test_reverse_crossing_and_downstream_appearance() -> None:
 
     # Track 10 first appears downstream and moves further downstream -> must NOT count.
     for i in range(6):
-        counter.update([_trk(10, cx=350.0 + i * 10.0)], timestamp=i * 0.04)
+        evts = counter.update([_trk(10, cx=350.0 + i * 10.0)], timestamp=i * 0.04)
+        assert evts == []
     assert counter.confirmed_count == 0
 
-    # Track 11 starts downstream and moves backward across line -> must NOT count; recorded as reverse.
+    # Track 11 starts downstream and moves backward across line -> must NOT count;
+    # reverse event MUST be emitted in return list with CountStatus.REVERSE.
+    emitted_reverse = []
     for i in range(6, 20):
-        counter.update([_trk(11, cx=360.0 - (i - 6) * 10.0)], timestamp=i * 0.04)
+        emitted_reverse.extend(counter.update([_trk(11, cx=360.0 - (i - 6) * 10.0)], timestamp=i * 0.04))
     assert counter.confirmed_count == 0
+    assert counter.uncertain_count == 0
     assert counter.reverse_count == 1
+    assert len(emitted_reverse) == 1
+    assert emitted_reverse[0].status == CountStatus.REVERSE
+    assert emitted_reverse[0].direction_sign == -1
+    assert emitted_reverse[0].reason == "reverse_crossing_ignored"
+
+
+def test_downstream_born_identity_reversing_upstream_then_forward_never_counts() -> None:
+    """Finding 7 regression: a track first observed downstream never counts even after backing up."""
+    geom = _make_geometry(dead_zone_px=12.0)
+    counter = LineCounter(CounterConfig(), geom)
+
+    t = 0.0
+    # Born downstream.
+    for x in (350.0, 355.0, 360.0):
+        counter.update([_trk(21, cx=x)], timestamp=t)
+        t += 0.04
+    # Backs up upstream (e.g. belt jogs backward).
+    rev_events = []
+    for x in (330.0, 310.0, 290.0, 280.0):
+        rev_events.extend(counter.update([_trk(21, cx=x)], timestamp=t))
+        t += 0.04
+    assert len(rev_events) == 1
+    assert rev_events[0].status == CountStatus.REVERSE
+
+    # Moves forward across the line again -> MUST remain ineligible and never count.
+    for x in (295.0, 315.0, 340.0, 355.0, 370.0):
+        evts = counter.update([_trk(21, cx=x)], timestamp=t)
+        assert all(e.status != CountStatus.CONFIRMED for e in evts)
+        t += 0.04
+    assert counter.confirmed_count == 0
+
+
+def test_counted_identity_retention_and_bounded_eviction() -> None:
+    """Finding 2 regression: active counted tracks stay protected; expired ones obey bounded LRU."""
+    geom = _make_geometry(dead_zone_px=10.0)
+    cfg = CounterConfig(max_track_history=10, track_ttl_seconds=0.2)  # cap = max(64, 10*4) = 64
+    counter = LineCounter(cfg, geom)
+
+    t = 0.0
+    # Count Track 1 and keep Track 1 continuously active downstream while 70 others cross.
+    for step in range(10):
+        counter.update([_trk(1, cx=275.0 + step * 10.0)], timestamp=t)
+        t += 0.04
+    assert counter.confirmed_count == 1
+
+    for bottle_idx in range(2, 72):
+        for step in range(10):
+            counter.update(
+                [_trk(1, cx=420.0), _trk(bottle_idx, cx=275.0 + step * 10.0)],
+                timestamp=t,
+            )
+            t += 0.04
+        # Keep Track 1 alive across inter-bottle interval too.
+        t += 0.10
+
+    assert counter.confirmed_count == 71
+    # Active Track 1 was NOT evicted from counted_track_keys despite >64 newer bottles.
+    assert ("session-0", 1) in counter.counted_track_keys
+
+    # Now let Track 2 (which is inactive and expired) get evicted after 65+ new inactive bottles.
+    for bottle_idx in range(100, 170):
+        for step in range(10):
+            counter.update([_trk(bottle_idx, cx=275.0 + step * 10.0)], timestamp=t)
+            t += 0.04
+        t += 0.25  # Trigger TTL eviction of inactive tracks.
+
+    assert len(counter.counted_track_keys) == 64
+    assert ("session-0", 2) not in counter.counted_track_keys
+
+
+def test_actual_frame_index_gap_enforces_missed_frame_limit() -> None:
+    """Finding 6 regression: dropped live frames detected via frame_index even within max_gap_seconds."""
+    geom = _make_geometry(dead_zone_px=10.0)
+    cfg = CounterConfig(max_gap_frames=3, max_gap_seconds=1.0)
+    counter = LineCounter(cfg, geom)
+
+    # Observed upstream at frames 0, 1, 2.
+    for f in range(3):
+        counter.update([_trk(7, cx=280.0 + f * 8.0)], timestamp=f * 0.04, frame_index=f)
+
+    # Live buffer drops 6 frames -> next frame_index is 9 (gap=7 > max_gap_frames+1=4), dt=0.36s < 1.0s.
+    # Because true frame_index is passed, upstream continuity resets instead of blindly counting.
+    for f in range(9, 13):
+        counter.update([_trk(7, cx=345.0 + (f - 9) * 8.0)], timestamp=f * 0.04, frame_index=f)
+
+    assert counter.confirmed_count == 0
 
 
 def test_out_of_segment_crossing_ignored() -> None:

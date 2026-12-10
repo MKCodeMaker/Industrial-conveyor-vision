@@ -55,10 +55,11 @@ class TrackStatus(str, Enum):
 
 
 class CountStatus(str, Enum):
-    """Confidence status of a line-crossing event."""
+    """Classification status of a line-crossing event."""
 
     CONFIRMED = "confirmed"
     UNCERTAIN = "uncertain"
+    REVERSE = "reverse"
 
 
 class SpeedStatus(str, Enum):

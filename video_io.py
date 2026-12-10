@@ -382,7 +382,12 @@ class FrameSource:
 
             with self._cond:
                 if self._buffer.maxlen is not None and len(self._buffer) >= self._buffer.maxlen:
+                    evicted = self._buffer.popleft()
                     self.metrics.dropped_frames += 1
+                    # Preserve unread discontinuity signals when the bounded buffer overwrites an older frame.
+                    if evicted.discontinuity and not packet.discontinuity:
+                        packet.discontinuity = True
+                        packet.discontinuity_reason = evicted.discontinuity_reason
                 self._buffer.append(packet)
                 self._cond.notify_all()
 

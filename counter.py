@@ -13,14 +13,20 @@ Algorithm Summary
    strictly downstream (`d > +dead_zone_px`), with segment intersection
    `t_cross in [0, 1]` inside `belt_polygon`. Predicted-only frames never
    confirm a crossing.
-3. Reject tracks first observed downstream (`born_downstream`), ignore reverse
-   crossings (recorded separately), and count each physical identity at most once.
+3. Reject tracks first observed downstream (`born_downstream`) permanently so
+   they cannot count even after backing up upstream; record reverse crossings
+   externally with `CountStatus.REVERSE` (`direction_sign=-1`).
 4. Preserve identity across short gaps (`<= max_gap_frames` and `<= max_gap_seconds`)
    and apply conservative 1-to-1 ID-switch reconciliation using predicted
    position, timing, and bounding-box size consistency.
 5. Flag sudden merged/split area anomalies near the counting line as
    `CountStatus.UNCERTAIN` instead of estimating bottle counts from box area.
-6. Maintain bounded in-memory state (`max_track_history`) for long-running stability.
+6. Maintain bounded in-memory state (`max_track_history` active tracks and
+   `max(64, max_track_history * 4)` counted identity keys). Active counted tracks
+   are retained preferentially ahead of inactive expired keys; as an unavoidable
+   bounded-memory trade-off, an expired ID returning only after more than that
+   capacity of subsequent counted bottles could be treated as new if a tracker
+   reuses old IDs within the same session.
 """
 
 from __future__ import annotations
@@ -235,6 +241,17 @@ class LineCounter:
         self._counted_identities[key] = timestamp
         self._counted_identities.move_to_end(key)
         cap = max(64, self.config.max_track_history * 4)
+        if len(self._counted_identities) <= cap:
+            return
+
+        # Evict oldest inactive keys first so currently active tracks remain protected.
+        active_keys = set(self._active_tracks.keys())
+        inactive_keys = [k for k in self._counted_identities if k not in active_keys]
+        for old_key in inactive_keys:
+            if len(self._counted_identities) <= cap:
+                break
+            self._counted_identities.pop(old_key, None)
+
         while len(self._counted_identities) > cap:
             self._counted_identities.popitem(last=False)
 
@@ -281,20 +298,21 @@ class LineCounter:
 
     def _emit_reverse(
         self, state: _TrackState, timestamp: float, cross_pt: Point2D | None
-    ) -> None:
+    ) -> CountEvent:
         state.reverse_logged = True
         self._reverse_count += 1
         evt = CountEvent(
             event_id=self._next_event_id(),
             track_id=state.track_id,
             timestamp=timestamp,
-            status=CountStatus.UNCERTAIN,
+            status=CountStatus.REVERSE,
             reason="reverse_crossing_ignored",
             session_id=state.session_id,
             crossing_point=cross_pt,
             direction_sign=-1,
         )
         self._reverse_events.append(evt)
+        return evt
 
     def _near_line(self, d: float) -> bool:
         band = max(self.geometry.dead_zone_px * 3.0, 40.0)
@@ -607,11 +625,13 @@ class LineCounter:
                         else (pt, self._segment_param(pt))
                     )
                     cross_pt = cross_info[0] if cross_info else pt
-                    self._emit_reverse(state, timestamp, cross_pt)
+                    emitted.append(self._emit_reverse(state, timestamp, cross_pt))
                 elif state.counted and not state.reverse_logged:
-                    self._emit_reverse(state, timestamp, pt)
+                    emitted.append(self._emit_reverse(state, timestamp, pt))
 
-                if not state.counted:
+                # Tracks first observed downstream remain ineligible for forward confirmation
+                # even if they later reverse upstream and move forward again.
+                if not state.counted and not state.born_downstream:
                     state.upstream_observed_count += 1
                     state.downstream_observed_count = 0
                     state.first_pos_point = None
