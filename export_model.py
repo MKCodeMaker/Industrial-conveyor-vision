@@ -22,7 +22,7 @@ import torch
 from ultralytics import YOLO
 
 from config import AppConfig, load_config
-from detector import BottleDetectorTracker
+from detector import BottleDetectorTracker, DetectorMetrics
 from main import run_pipeline
 from verify_stages_1_4 import match_events_to_ground_truth
 
@@ -158,45 +158,66 @@ def export_to_onnx(
     )
 
 
+def _prepare_warmed_detector_factory(
+    weights_path: str,
+    source_path: str,
+    warmup_frames: int,
+    threads: int,
+    imgsz: int = 640,
+    target_width: int = 640,
+):
+    """Build & warm up a BottleDetectorTracker in-session without polluting timed metrics or tracker state."""
+
+    def _factory(cfg: AppConfig, geom: Any) -> BottleDetectorTracker:
+        det = BottleDetectorTracker(cfg.detector, geom, max_cpu_threads=threads)
+        if warmup_frames > 0 and Path(source_path).exists():
+            cap = cv2.VideoCapture(source_path)
+            if cap.isOpened():
+                try:
+                    for idx in range(warmup_frames):
+                        ok, frm = cap.read()
+                        if not ok or frm is None:
+                            break
+                        if (frm.shape[1], frm.shape[0]) != (geom.width, geom.height):
+                            frm = cv2.resize(frm, (geom.width, geom.height), interpolation=cv2.INTER_AREA)
+                        det._model.predict(
+                            frm,
+                            imgsz=imgsz,
+                            conf=cfg.detector.conf_threshold,
+                            iou=cfg.detector.iou_threshold,
+                            classes=list(det.verified_names.keys()),
+                            device="cpu",
+                            verbose=False,
+                        )
+                finally:
+                    cap.release()
+        # Reset metrics and tracking state so timed trials observe only post-warmup frames and clean ByteTrack.
+        det.reset()
+        det._reset_epoch = 0
+        det.metrics = DetectorMetrics()
+        return det
+
+    return _factory
+
+
 def _warmup_detector(
     weights_path: str,
     source_path: str,
     warmup_frames: int,
     threads: int,
+    imgsz: int = 640,
     target_width: int = 640,
 ) -> None:
-    """Warm up backend outside benchmark timing using clean disposable tracker state."""
+    """Compatibility helper retained for external callers."""
     if warmup_frames <= 0:
         return
-    cfg = load_config(["--source", source_path, "--weights", weights_path, "--threads", str(threads)])
+    cfg = load_config(
+        ["--source", source_path, "--weights", weights_path, "--threads", str(threads), "--imgsz", str(imgsz)]
+    )
     cfg.source.target_width = target_width
-    cap = cv2.VideoCapture(source_path)
-    assert cap.isOpened(), f"Failed to open {source_path} for warmup"
-    try:
-        ok, first = cap.read()
-        if not ok or first is None:
-            return
-        pw, ph = cfg.compute_processed_size(first.shape[1], first.shape[0])
-        geom = cfg.to_processed_geometry(pw, ph)
-        det = BottleDetectorTracker(cfg.detector, geom, max_cpu_threads=threads)
-        # Lightweight warmup with predict/track on up to `warmup_frames` resized frames.
-        for idx in range(warmup_frames):
-            frm = first if idx == 0 else cap.read()[1]
-            if frm is None:
-                break
-            if (frm.shape[1], frm.shape[0]) != (pw, ph):
-                frm = cv2.resize(frm, (pw, ph), interpolation=cv2.INTER_AREA)
-            det._model.predict(
-                frm,
-                imgsz=cfg.detector.imgsz,
-                conf=cfg.detector.conf_threshold,
-                iou=cfg.detector.iou_threshold,
-                classes=list(det.verified_names.keys()),
-                device="cpu",
-                verbose=False,
-            )
-    finally:
-        cap.release()
+    geom = cfg.to_processed_geometry(target_width, max(2, int(round(target_width * 9 / 16))))
+    factory = _prepare_warmed_detector_factory(weights_path, source_path, warmup_frames, threads, imgsz, target_width)
+    _ = factory(cfg, geom)
 
 
 def _summarize_telemetry(
@@ -246,6 +267,9 @@ def _run_single_trial(
     tmp_dir: Path,
     trial_tag: str,
     gt_json: str | None,
+    imgsz: int = 640,
+    warmup_frames: int = 20,
+    expected_backend: str | None = None,
 ) -> dict[str, Any]:
     proc = psutil.Process(os.getpid())
     rss_before_mb = proc.memory_info().rss / (1024 * 1024)
@@ -256,6 +280,8 @@ def _run_single_trial(
         source_path,
         "--weights",
         weights_path,
+        "--imgsz",
+        str(imgsz),
         "--threads",
         str(threads),
         "--log",
@@ -266,12 +292,29 @@ def _run_single_trial(
         cli.extend(["--out", str(tmp_dir / f"{trial_tag}.mp4")])
 
     cfg = load_config(cli)
-    summary = run_pipeline(cfg)
+    factory = _prepare_warmed_detector_factory(
+        weights_path=weights_path,
+        source_path=source_path,
+        warmup_frames=warmup_frames,
+        threads=threads,
+        imgsz=imgsz,
+        target_width=cfg.source.target_width,
+    )
+    summary = run_pipeline(cfg, detector_factory=factory)
+    if summary.fallback_triggered:
+        raise RuntimeError(
+            f"Benchmark trial {trial_tag!r} contaminated by fallback: {summary.fallback_reason}"
+        )
+    if expected_backend is not None and summary.detector_backend != expected_backend:
+        raise RuntimeError(
+            f"Benchmark trial {trial_tag!r} ran on {summary.detector_backend!r}, expected {expected_backend!r}"
+        )
     rss_after_mb = proc.memory_info().rss / (1024 * 1024)
     tel_meta = _summarize_telemetry(summary.count_log_path, summary.telemetry_log_path, gt_json)
 
     return {
         "weights": weights_path,
+        "imgsz": imgsz,
         "backend": summary.detector_backend,
         "fallback_triggered": summary.fallback_triggered,
         "frames_processed": summary.frames_processed,
@@ -297,9 +340,23 @@ def _run_single_trial(
     }
 
 
-def _aggregate_trials(trials: list[dict[str, Any]]) -> dict[str, Any]:
+def _aggregate_trials(
+    trials: list[dict[str, Any]], expected_backend: str | None = None
+) -> dict[str, Any]:
+    if not trials:
+        raise ValueError("Cannot aggregate empty trial list.")
+    for idx, t in enumerate(trials):
+        if t.get("fallback_triggered"):
+            raise RuntimeError(f"Rejecting fallback-contaminated benchmark trial #{idx}: {t!r}")
+        if expected_backend is not None and t.get("backend") != expected_backend:
+            raise RuntimeError(
+                f"Rejecting mismatched backend in trial #{idx}: got {t.get('backend')!r}, expected {expected_backend!r}"
+            )
     if len(trials) == 1:
-        return dict(trials[0])
+        agg = dict(trials[0])
+        agg["trials_count"] = 1
+        agg["trials"] = [dict(trials[0])]
+        return agg
     agg = dict(trials[-1])
     for key in (
         "detector_p50_ms",
@@ -321,6 +378,7 @@ def _aggregate_trials(trials: list[dict[str, Any]]) -> dict[str, Any]:
     agg["trials_count"] = len(trials)
     agg["e2e_fps_all_runs"] = [t["e2e_fps"] for t in trials]
     agg["processing_fps_all_runs"] = [t["processing_fps"] for t in trials]
+    agg["trials"] = [dict(t) for t in trials]
     return agg
 
 
@@ -331,6 +389,7 @@ def run_benchmark(
     threads: int = 4,
     warmup_frames: int = 20,
     repeats: int = 1,
+    imgsz: int = 640,
     gt_json: str | None = "stage4_kymograph_gt.json",
     out_json: str | None = "output/stage9_benchmark.json",
 ) -> dict[str, Any]:
@@ -345,34 +404,35 @@ def run_benchmark(
         onnx_encode_runs: list[dict[str, Any]] = []
 
         for r in range(repeats):
-            _warmup_detector(pt_weights, source_path, warmup_frames, threads)
             pt_headless_runs.append(
                 _run_single_trial(
-                    pt_weights, source_path, threads, False, tmp_path, f"pt_headless_r{r}", gt_json
+                    pt_weights, source_path, threads, False, tmp_path, f"pt_headless_r{r}", gt_json,
+                    imgsz=imgsz, warmup_frames=warmup_frames, expected_backend="pytorch",
                 )
             )
             pt_encode_runs.append(
                 _run_single_trial(
-                    pt_weights, source_path, threads, True, tmp_path, f"pt_encode_r{r}", gt_json
+                    pt_weights, source_path, threads, True, tmp_path, f"pt_encode_r{r}", gt_json,
+                    imgsz=imgsz, warmup_frames=warmup_frames, expected_backend="pytorch",
                 )
             )
-
-            _warmup_detector(onnx_weights, source_path, warmup_frames, threads)
             onnx_headless_runs.append(
                 _run_single_trial(
-                    onnx_weights, source_path, threads, False, tmp_path, f"onnx_headless_r{r}", gt_json
+                    onnx_weights, source_path, threads, False, tmp_path, f"onnx_headless_r{r}", gt_json,
+                    imgsz=imgsz, warmup_frames=warmup_frames, expected_backend="onnxruntime",
                 )
             )
             onnx_encode_runs.append(
                 _run_single_trial(
-                    onnx_weights, source_path, threads, True, tmp_path, f"onnx_encode_r{r}", gt_json
+                    onnx_weights, source_path, threads, True, tmp_path, f"onnx_encode_r{r}", gt_json,
+                    imgsz=imgsz, warmup_frames=warmup_frames, expected_backend="onnxruntime",
                 )
             )
 
-    pt_h = _aggregate_trials(pt_headless_runs)
-    pt_e = _aggregate_trials(pt_encode_runs)
-    ox_h = _aggregate_trials(onnx_headless_runs)
-    ox_e = _aggregate_trials(onnx_encode_runs)
+    pt_h = _aggregate_trials(pt_headless_runs, expected_backend="pytorch")
+    pt_e = _aggregate_trials(pt_encode_runs, expected_backend="pytorch")
+    ox_h = _aggregate_trials(onnx_headless_runs, expected_backend="onnxruntime")
+    ox_e = _aggregate_trials(onnx_encode_runs, expected_backend="onnxruntime")
 
     pt_mb = round(Path(pt_weights).stat().st_size / (1024 * 1024), 3)
     ox_mb = round(Path(onnx_weights).stat().st_size / (1024 * 1024), 3)

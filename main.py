@@ -100,7 +100,9 @@ class _BoundedLatencyStats:
         return (self.count * 1000.0 / self.total_ms) if self.total_ms > 0.0 else 0.0
 
 
-def _resolve_log_paths(log_dir: str, log_prefix: str | None, log_format: str) -> tuple[Path, Path]:
+def _resolve_log_paths(
+    log_dir: str, log_prefix: str | None, log_format: str
+) -> tuple[Path, Path, Path]:
     dir_path = Path(log_dir)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     ext = log_format
@@ -108,27 +110,35 @@ def _resolve_log_paths(log_dir: str, log_prefix: str | None, log_format: str) ->
         return (
             dir_path / f"{log_prefix}_count_events.{ext}",
             dir_path / f"{log_prefix}_telemetry.{ext}",
+            dir_path / f"{log_prefix}_speed_telemetry.{ext}",
         )
     return (
         dir_path / f"count_events_{stamp}.{ext}",
         dir_path / f"frame_telemetry_{stamp}.{ext}",
+        dir_path / f"speed_telemetry_{stamp}.{ext}",
     )
 
 
 class _IncrementalDualLogger:
-    """Streams count events and per-frame telemetry separately with bounded memory."""
+    """Streams count events, frame telemetry, and per-track speed records with bounded memory."""
 
-    def __init__(self, count_path: Path, telemetry_path: Path, log_format: str) -> None:
+    def __init__(
+        self, count_path: Path, telemetry_path: Path, speed_path: Path, log_format: str
+    ) -> None:
         self.log_format = log_format
         self.count_path = count_path
         self.telemetry_path = telemetry_path
+        self.speed_path = speed_path
         self.count_path.parent.mkdir(parents=True, exist_ok=True)
         self.telemetry_path.parent.mkdir(parents=True, exist_ok=True)
+        self.speed_path.parent.mkdir(parents=True, exist_ok=True)
 
         self._count_fh: TextIO = self.count_path.open("w", encoding="utf-8", newline="")
         self._tel_fh: TextIO = self.telemetry_path.open("w", encoding="utf-8", newline="")
+        self._speed_fh: TextIO = self.speed_path.open("w", encoding="utf-8", newline="")
         self._count_writer: csv.DictWriter[str] | None = None
         self._tel_writer: csv.DictWriter[str] | None = None
+        self._speed_writer: csv.DictWriter[str] | None = None
         self._frames_since_flush = 0
 
         if self.log_format == "csv":
@@ -182,6 +192,65 @@ class _IncrementalDualLogger:
                 ],
             )
             self._tel_writer.writeheader()
+            self._speed_writer = csv.DictWriter(
+                self._speed_fh,
+                fieldnames=[
+                    "frame_index",
+                    "session_id",
+                    "track_id",
+                    "timestamp_sec",
+                    "track_status",
+                    "speed_value",
+                    "units",
+                    "status",
+                    "confidence",
+                    "age_seconds",
+                    "sample_count",
+                    "is_held",
+                    "relative_to_belt",
+                    "reason",
+                ],
+            )
+            self._speed_writer.writeheader()
+
+    def write_speed_records(
+        self,
+        frame_index: int,
+        session_id: str,
+        timestamp_sec: float,
+        tracks: list[Track],
+        bottle_speeds: dict[int, SpeedEstimate],
+        force_flush: bool = False,
+    ) -> None:
+        for trk in tracks:
+            se = bottle_speeds.get(trk.track_id)
+            if se is None:
+                continue
+            rec = {
+                "frame_index": frame_index,
+                "session_id": trk.session_id or session_id,
+                "track_id": trk.track_id,
+                "timestamp_sec": round(timestamp_sec, 4),
+                "track_status": trk.status.value,
+                "speed_value": round(se.value, 4) if se.value is not None else None,
+                "units": se.units.value,
+                "status": se.status.value,
+                "confidence": round(se.confidence, 4),
+                "age_seconds": round(se.age_seconds, 4),
+                "sample_count": se.sample_count,
+                "is_held": se.is_held,
+                "relative_to_belt": round(se.relative_to_belt, 4)
+                if se.relative_to_belt is not None
+                else None,
+                "reason": se.reason,
+            }
+            if self.log_format == "jsonl":
+                self._speed_fh.write(json.dumps(rec) + "\n")
+            else:
+                assert self._speed_writer is not None
+                self._speed_writer.writerow(rec)
+        if force_flush or self._frames_since_flush == 0:
+            self._speed_fh.flush()
 
     def write_count_event(
         self,
@@ -221,7 +290,7 @@ class _IncrementalDualLogger:
             self._frames_since_flush = 0
 
     def close(self) -> None:
-        for fh in (self._count_fh, self._tel_fh):
+        for fh in (self._count_fh, self._tel_fh, self._speed_fh):
             try:
                 fh.flush()
                 fh.close()
@@ -263,6 +332,7 @@ class PipelineSummary:
     e2e_fps: float
     count_log_path: str
     telemetry_log_path: str
+    speed_log_path: str
     output_video_path: str | None
     output_video_segments: list[str]
     stopped_by_user: bool
@@ -351,11 +421,15 @@ def run_pipeline(
 ) -> PipelineSummary:
     """Execute the full Stage 1-9 conveyor monitoring pipeline safely."""
     masked_src = mask_source_credentials(str(cfg.source.source))
-    count_path, tel_path = _resolve_log_paths(
+    count_path, tel_path, speed_path = _resolve_log_paths(
         cfg.output.log_dir, cfg.output.log_prefix, cfg.output.log_format
     )
     out_path_raw = Path(cfg.output.output_video_path) if cfg.output.output_video_path else None
-    targets: list[tuple[str, Path]] = [("count_log", count_path), ("telemetry_log", tel_path)]
+    targets: list[tuple[str, Path]] = [
+        ("count_log", count_path),
+        ("telemetry_log", tel_path),
+        ("speed_log", speed_path),
+    ]
     if out_path_raw is not None:
         targets.append(("output_video", out_path_raw))
     _assert_no_path_collisions(
@@ -368,7 +442,9 @@ def run_pipeline(
 
     src = source_obj if source_obj is not None else FrameSource(cfg.source)
     normalizer = LightingNormalizer(cfg.preprocess)
-    dual_logger = _IncrementalDualLogger(count_path, tel_path, cfg.output.log_format)
+    dual_logger = _IncrementalDualLogger(
+        count_path, tel_path, speed_path, cfg.output.log_format
+    )
 
     detector: DetectorProtocol | None = None
     counter: LineCounter | None = None
@@ -568,6 +644,7 @@ def run_pipeline(
                             output_targets=[
                                 ("count_log", count_path),
                                 ("telemetry_log", tel_path),
+                                ("speed_log", speed_path),
                                 ("output_video_segment", seg_path),
                             ],
                         )
@@ -662,6 +739,14 @@ def run_pipeline(
                 },
                 force_flush=bool(events or norm_pkt.discontinuity),
             )
+            dual_logger.write_speed_records(
+                frame_index=norm_pkt.source_index,
+                session_id=norm_pkt.session_id,
+                timestamp_sec=norm_pkt.timestamp,
+                tracks=tracks,
+                bottle_speeds=bottle_speeds,
+                force_flush=bool(events or norm_pkt.discontinuity),
+            )
 
             e2e_ms = (time.perf_counter() - t_frame_start) * 1000.0
             e2e_stats.record(e2e_ms)
@@ -719,6 +804,7 @@ def run_pipeline(
         e2e_fps=round(frames_processed / wall_sec, 2) if frames_processed else 0.0,
         count_log_path=str(dual_logger.count_path),
         telemetry_log_path=str(dual_logger.telemetry_path),
+        speed_log_path=str(dual_logger.speed_path),
         output_video_path=output_video_segments[0] if output_video_segments else None,
         output_video_segments=output_video_segments,
         stopped_by_user=stopped_by_user,
@@ -766,6 +852,7 @@ def main(argv: list[str] | None = None) -> int:
                 "e2e_fps": summary.e2e_fps,
                 "count_log_path": summary.count_log_path,
                 "telemetry_log_path": summary.telemetry_log_path,
+                "speed_log_path": summary.speed_log_path,
                 "output_video_path": summary.output_video_path,
                 "output_video_segments": summary.output_video_segments,
                 "stopped_by_user": summary.stopped_by_user,

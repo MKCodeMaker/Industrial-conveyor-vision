@@ -446,6 +446,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--source", type=str, help="Video file path, camera index, or RTSP URL.")
     parser.add_argument("--target-width", type=int, help="Processed frame width (aspect ratio preserved).")
     parser.add_argument("--weights", type=str, help="Path to YOLO model weights (.pt or .onnx).")
+    parser.add_argument("--imgsz", type=int, help="Detector inference size (keeps processed geometry fixed).")
     parser.add_argument("--conf", type=float, help="Detector confidence threshold (0..1).")
     parser.add_argument("--iou", type=float, help="Detector NMS IoU threshold (0..1].")
     parser.add_argument("--tracker", type=str, help="Path to ByteTrack YAML configuration.")
@@ -502,6 +503,8 @@ def load_config(argv: Sequence[str] | None = None) -> AppConfig:
         cfg.source.target_width = args.target_width
     if args.weights is not None:
         cfg.detector.weights_path = args.weights
+    if args.imgsz is not None:
+        cfg.detector.imgsz = args.imgsz
     if args.conf is not None:
         cfg.detector.conf_threshold = args.conf
     if args.iou is not None:
