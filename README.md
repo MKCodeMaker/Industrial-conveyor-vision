@@ -106,14 +106,22 @@ pip install -r requirements-dev.txt
 # 4. Optional: install verified ONNX export & CPU runtime packages
 pip install -r requirements-onnx.txt
 
-# 5. Verify dependency integrity and run all 97 self-contained tests
+# 5. Optional: download official COCO-pretrained yolo11n.pt weights for full ONNX tests/export
+python -c "from ultralytics import YOLO; YOLO('yolo11n.pt')"
+
+# 6. Verify dependency integrity and run the test suite
 pip check
 pytest -v
 ```
 
 ### Obtaining Excluded Model Weights & Footage Legally
-- **Pretrained Weights (`yolo11n.pt`):** Excluded from Git via `.gitignore` (`yolo*.pt`). Running `main.py`, `evaluate.py`, `export_model.py`, or `.\.venv\Scripts\python.exe -c "from ultralytics import YOLO; YOLO('yolo11n.pt')"` downloads the official COCO-pretrained `yolo11n.pt` checkpoint from Ultralytics releases (subject to Ultralytics' **AGPL-3.0** license or Enterprise license). Generate the optional FP32 ONNX artifact locally with `export_model.py --weights yolo11n.pt --out yolo11n.onnx --imgsz 640`.
-- **Video Footage (`*.mp4`):** Raw and annotated video files (including the synthetic development clip `data/conveyor.mp4`) are excluded from Git via `.gitignore`. All **97 tests in `pytest`** pass on a fresh clone with zero external video or weight downloads required (using deterministic in-memory/temp synthetic fixtures and mocked/lightweight test inputs). To run the pipeline or evaluator on footage, either restore your local synthetic copy to `data/conveyor.mp4` or supply any lawfully owned video file / live camera / RTSP stream via `--source`.
+- **Pretrained Weights (`yolo11n.pt`):** Excluded from Git via `.gitignore` (`yolo*.pt`). `export_model.py` requires **existing local PyTorch weights** (`FileNotFoundError` if missing). Before running `export_model.py` (or running the full ONNX integration test without skipping), download the official COCO-pretrained `yolo11n.pt` checkpoint explicitly from Ultralytics releases:
+  ```powershell
+  .\.venv\Scripts\python.exe -c "from ultralytics import YOLO; YOLO('yolo11n.pt')"
+  ```
+  *(Subject to Ultralytics' **AGPL-3.0** license or commercial Enterprise license; `main.py` can also auto-download `yolo11n.pt` via Ultralytics on first run.)* Once `yolo11n.pt` is present locally and `requirements-onnx.txt` is installed, generate `yolo11n.onnx` via `export_model.py --weights yolo11n.pt --out yolo11n.onnx --imgsz 640`.
+- **Fresh-Clone Test Behavior:** Without local `yolo11n.pt`, `pytest` runs **96 unit/integration tests and skips `test_onnx_export_parity_and_explicit_pytorch_fallback`** (which requires both local `yolo11n.pt` and `requirements-onnx.txt` packages `onnx`/`onnxruntime`). With both present, all **97 tests pass**.
+- **Video Footage (`*.mp4`):** Raw and annotated video files (including the synthetic development clip `data/conveyor.mp4`) are excluded from Git via `.gitignore`. To run `main.py` or `evaluate.py` on video footage, restore your local synthetic copy to `data/conveyor.mp4` or pass any lawfully owned video file / live camera / RTSP stream via `--source`. Evaluating a **different video** in `evaluate.py` requires preparing its own manifest entry, camera-specific ROIs/calibration, and independently verified ground truth (`ground_truth.json` and `stage4_kymograph_gt.json` apply only to `data/conveyor.mp4` and the Stage 10 synthetic fixtures).
 
 | Package Set | Pinned Versions (`pip freeze` / verified in `.venv`) |
 |---|---|
@@ -170,11 +178,14 @@ python calibration.py --source data/real_cam.mp4 --mode scale_2pt_approx --dista
 
 ### Export, Benchmark & Multi-Clip Evaluation
 ```powershell
+# Prerequisite: download official yolo11n.pt first (export_model.py requires existing local .pt weights)
+.\.venv\Scripts\python.exe -c "from ultralytics import YOLO; YOLO('yolo11n.pt')"
+
 # Export FP32 ONNX and run PyTorch vs ONNX CPU benchmark (2 repeats, 4 threads)
 .\.venv\Scripts\python.exe export_model.py --weights yolo11n.pt --out yolo11n.onnx --imgsz 640 --threads 4
 .\.venv\Scripts\python.exe export_model.py --benchmark --weights yolo11n.pt --out yolo11n.onnx --source data/conveyor.mp4 --threads 4 --warmup-frames 20 --repeats 2 --gt-json stage4_kymograph_gt.json --out-json output/stage9_benchmark.json
 
-# Multi-clip evaluation + inference-size comparison (640, 480, 320)
+# Multi-clip evaluation + inference-size comparison (requires own manifest & GT for different footage)
 .\.venv\Scripts\python.exe evaluate.py --manifest ground_truth.json --imgsz 640 --sweep-imgsz 640 480 320 --threads 4 --warmup-frames 20 --out output/stage10_evaluation.json
 ```
 
@@ -216,7 +227,7 @@ python calibration.py --source data/real_cam.mp4 --mode scale_2pt_approx --dista
 | `stage11_warmed_480` Trial B | MP4-Encoded | 20 frames in-session | `29.65 / 37.91` | `25.79` | `2.84` | `45.21 / 55.70` | `21.49` | `71/71`, `53.66%` belt, `98.72%` bottle |
 | Stage 10.1 MP4 Demo | MP4-Encoded | None (cold) | `33.29 / 74.62` | `19.31` | `3.41` | `50.90 / 102.06` | `16.34` | `71/71`, `53.66%` belt, `98.72%` bottle |
 
-- **Run-to-Run CPU Variance:** Even under dedicated 4-thread CPU conditions with zero concurrent tasks, observed throughput varies noticeably between cold-start runs (`11.66 FPS` cold headless in Run 1; `16.34 FPS` cold encoded in Stage 10.1) and warmed runs (`21.08–25.84 FPS` headless; `21.49–22.42 FPS` MP4-encoded, where Trial B's slightly lower E2E jitter vs. Trial A reflects normal host OS scheduling variance rather than encoding overhead). Despite CPU timing variance, functional outputs remained 100% deterministic across all runs (`71/71 TP`, `0` FN/FP/uncertain/stop-FP, `53.66%` belt, `98.72%` bottle, `48.07%` relative, `66.667 px/s` median speed).
+- **Observed Throughput Variance:** Under sequential 4-thread CPU runs without concurrent tests, measured E2E FPS ranged from `11.66 FPS` (`stage11_480` Run 1, unwarmed) and `16.34 FPS` (Stage 10.1 MP4 Demo, unwarmed) to `21.08–25.84 FPS` across warmed/sequential trials (`21.49 FPS` and `22.42 FPS` MP4-encoded vs. `21.08 FPS` and `25.84 FPS` headless). Trial-to-trial latency fluctuations exceed the `2.69–3.41 ms/frame` render+encode delta; functional outputs remained identical across every run (`71/71 TP`, `0` FN/FP/uncertain/stop-FP, `53.66%` belt, `98.72%` bottle, `48.07%` relative, `66.667 px/s` median speed).
 - **Verified Annotated MP4 Demo:** `output/stage11_demo_480.mp4` (`2,160` frames, `360x640x3`, `29.98 MB`), `0` false stop counts, `0` uncertain events.
 
 ### 4. Stage 10 / 10.1 Multi-Clip & Held-Out Fixture Summary (`imgsz=640`, `ground_truth.json`)
@@ -235,7 +246,8 @@ python calibration.py --source data/real_cam.mp4 --mode scale_2pt_approx --dista
 
 - **Pending Real Factory Validation:** No genuine factory video files were provided; real lens distortion, overhead reflections, bottle labels, variable belts, and physical ruler/tachometer speed ground truth remain untested.
 - **Side-View Strip Coverage (`conveyor.mp4`):** Because `data/conveyor.mp4` exposes only a `~13.7 px` tall visible belt band above a stationary rail, full LK pyramid erosion leaves zero interior LK features (`53.66%–54.26%` phase-corr belt coverage, emitting `UNKNOWN` during `45.74%–46.34%` crowded occlusion). Production installations should angle cameras to expose a textured, unobstructed `>= 50 px` tall belt strip.
-- **CPU Throughput Margin:** Even at recommended `--imgsz 480`, observed CPU E2E FPS varies with warm-up and OS load (`11.66–25.84 FPS` headless; `16.34–22.42 FPS` MP4-encoded) — sustained `24+ FPS` with encoding is not guaranteed on this 4-thread CPU baseline.
+- **CPU Throughput Margin:** Even at recommended `--imgsz 480`, observed CPU E2E FPS varied across runs (`11.66–25.84 FPS` headless; `16.34–22.42 FPS` MP4-encoded) — sustained `24+ FPS` with encoding is not guaranteed on this 4-thread CPU baseline.
+- **Custom Footage Ground Truth:** Any footage other than `data/conveyor.mp4` requires creating its own manifest entry, camera ROIs, optional calibration, and independently verified crossing/stop/speed ground truth before quantitative evaluation.
 - **Detector Scope & Fine-Tuning Gate:** Configured exclusively for COCO class `39` (`bottle`); clear/deformed industrial bottles unseen in COCO may require real clip-split fine-tuning (`assess_finetuning_need()` currently returns `False` due to zero available real clips).
 - **Contact-Point Parallax & Container Timing:** `bbox.bottom_center` assumes upright bottles on `z = 0`; lying or tall oblique bottles incur parallax offset. Saved MP4 files use fixed `declared_fps`, while exact variable timestamps reside in telemetry logs. External reference matching relies on valid timestamp synchronization (`tolerance_sec`) and track ID / crossing-time uniqueness.
 
