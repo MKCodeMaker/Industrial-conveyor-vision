@@ -456,6 +456,140 @@ _FIXTURE_BUILDERS: dict[str, Callable[[Path], _FixtureSpec]] = {
 }
 
 
+def _resolve_manifest_path(raw_path: str, manifest_dir: Path) -> str:
+    p = Path(raw_path)
+    if p.is_absolute() or p.exists():
+        return str(p)
+    cand = (manifest_dir / p)
+    return str(cand.resolve()) if cand.exists() else raw_path
+
+
+def _flatten_floats(raw: Any) -> list[str]:
+    out: list[str] = []
+    if isinstance(raw, (list, tuple)):
+        for item in raw:
+            if isinstance(item, (list, tuple)):
+                out.extend(_flatten_floats(item))
+            else:
+                out.append(str(float(item)))
+    return out
+
+
+def _extract_manifest_cli_overrides(entry: dict[str, Any], manifest_dir: Path) -> list[str]:
+    """Translate camera-specific manifest ROI, direction, calibration, and preprocessing keys to CLI args."""
+    extra: list[str] = []
+    if entry.get("calibration_path"):
+        extra.extend(["--calib", _resolve_manifest_path(str(entry["calibration_path"]), manifest_dir)])
+    if entry.get("line_norm") is not None:
+        vals = _flatten_floats(entry["line_norm"])
+        if len(vals) != 4:
+            raise ValueError(f"Manifest line_norm must have 4 coordinates, got {vals!r}")
+        extra.extend(["--line", *vals])
+    if entry.get("belt_roi_norm") is not None:
+        vals = _flatten_floats(entry["belt_roi_norm"])
+        if len(vals) != 8:
+            raise ValueError(f"Manifest belt_roi_norm must have 8 coordinates, got {vals!r}")
+        extra.extend(["--belt-roi", *vals])
+    if entry.get("bottle_roi_norm") is not None:
+        vals = _flatten_floats(entry["bottle_roi_norm"])
+        if len(vals) != 8:
+            raise ValueError(f"Manifest bottle_roi_norm must have 8 coordinates, got {vals!r}")
+        extra.extend(["--bottle-roi", *vals])
+    dir_raw = entry.get("forward_direction") if entry.get("forward_direction") is not None else entry.get("direction")
+    if dir_raw is not None:
+        vals = _flatten_floats(dir_raw)
+        if len(vals) != 2:
+            raise ValueError(f"Manifest direction must have 2 values, got {vals!r}")
+        extra.extend(["--direction", *vals])
+    if entry.get("target_width") is not None:
+        extra.extend(["--target-width", str(int(entry["target_width"]))])
+    if entry.get("enable_lighting_normalization") is True:
+        extra.append("--lighting-norm")
+    elif entry.get("enable_lighting_normalization") is False:
+        extra.append("--no-lighting-norm")
+    return extra
+
+
+def _load_external_ref(raw_ref: Any, manifest_dir: Path) -> dict[str, Any] | None:
+    if raw_ref is None:
+        return None
+    if isinstance(raw_ref, dict):
+        return raw_ref
+    if isinstance(raw_ref, str):
+        ref_path = Path(_resolve_manifest_path(raw_ref, manifest_dir))
+        if not ref_path.exists():
+            raise FileNotFoundError(f"External speed reference file not found: {ref_path}")
+        return json.loads(ref_path.read_text(encoding="utf-8"))
+    raise ValueError(f"Unsupported external speed reference specification: {raw_ref!r}")
+
+
+def _lookup_sample_speed(samples: list[dict[str, Any]], ts: float, default_tol: float) -> float | None:
+    """Resolve an expected reference speed at `ts` from point or interval samples."""
+    best_dist = float("inf")
+    matched_speed: float | None = None
+    for sample in samples:
+        spd_raw = sample.get("speed")
+        if spd_raw is None:
+            continue
+        spd = float(spd_raw)
+        if not math.isfinite(spd):
+            continue
+        if "start_sec" in sample and "end_sec" in sample:
+            s0, s1 = float(sample["start_sec"]), float(sample["end_sec"])
+            if s0 <= ts <= s1:
+                return spd
+        elif "timestamp_sec" in sample:
+            ref_t = float(sample["timestamp_sec"])
+            tol = float(sample.get("tolerance_sec", default_tol))
+            dist = abs(ts - ref_t)
+            if dist <= tol and dist < best_dist:
+                best_dist = dist
+                matched_speed = spd
+    return matched_speed
+
+
+def _resolve_physical_object_tracks(
+    ref_objects: list[dict[str, Any]],
+    cnt_rows: list[dict[str, Any]],
+    crossing_tol: float,
+) -> dict[int, list[tuple[tuple[str | None, int], dict[str, Any]]]]:
+    """Map physical reference bottles cleanly onto tracked IDs (explicit IDs or 1-to-1 crossing timestamp)."""
+    crossing_evts = [
+        r for r in cnt_rows if r.get("status") in ("confirmed", "reverse")
+    ]
+    used_evts: set[int] = set()
+    by_track_id: dict[int, list[tuple[tuple[str | None, int], dict[str, Any]]]] = {}
+
+    for obj in ref_objects:
+        keys: list[tuple[str | None, int]] = []
+        sess_req = obj.get("session_id")
+        if obj.get("track_ids"):
+            for tid in obj["track_ids"]:
+                keys.append((str(sess_req) if sess_req is not None else None, int(tid)))
+        elif obj.get("crossing_timestamp_sec") is not None:
+            ref_cx = float(obj["crossing_timestamp_sec"])
+            tol = float(obj.get("crossing_tolerance_sec", crossing_tol))
+            best_idx: int | None = None
+            best_dt = float("inf")
+            for idx, evt in enumerate(crossing_evts):
+                if idx in used_evts:
+                    continue
+                if sess_req is not None and evt.get("session_id") != sess_req:
+                    continue
+                dt = abs(float(evt["timestamp_sec"]) - ref_cx)
+                if dt <= tol and dt < best_dt:
+                    best_dt = dt
+                    best_idx = idx
+            if best_idx is not None:
+                used_evts.add(best_idx)
+                evt = crossing_evts[best_idx]
+                keys.append((str(evt.get("session_id")) if evt.get("session_id") else None, int(evt["track_id"])))
+
+        for k in keys:
+            by_track_id.setdefault(k[1], []).append((k, obj))
+    return by_track_id
+
+
 def _evaluate_clip_entry(
     entry: dict[str, Any],
     manifest_dir: Path,
@@ -469,43 +603,42 @@ def _evaluate_clip_entry(
     min_off = float(thresholds.get("crossing_min_offset_sec", -0.10))
     tol_sec = float(thresholds.get("crossing_tolerance_sec", 1.25))
 
+    ref_belt_ext = _load_external_ref(entry.get("reference_belt_speed"), manifest_dir)
+    ref_bottle_ext = _load_external_ref(entry.get("reference_bottle_speed"), manifest_dir)
+
     with tempfile.TemporaryDirectory(prefix=f"guardex_eval_{clip_id}_") as tmp:
         tmp_path = Path(tmp)
         fix: _FixtureSpec | None = None
+        gt_ts: list[float] | None
+        stop_ivs: list[tuple[float, float]] | None
+        manifest_cli = _extract_manifest_cli_overrides(entry, manifest_dir)
+
         if entry["source_type"] == "deterministic_fixture":
             builder = _FIXTURE_BUILDERS[str(entry["fixture_name"])]
             fix = builder(tmp_path)
             src_path = str(fix.video_path)
             gt_ts = list(fix.gt_crossings_sec)
             stop_ivs = list(fix.stop_intervals_sec)
-            extra_cli = list(fix.cli_overrides)
+            extra_cli = list(fix.cli_overrides) + manifest_cli
             calib_ovr = fix.calibration
             det_factory: Any = lambda _c, _g, f=fix: _FixtureDetector(f.track_generator)
         else:
-            src_path = str((manifest_dir / entry["source_path"]).resolve() if not Path(entry["source_path"]).exists() else entry["source_path"])
-            if "gt_crossings_file" in entry and entry["gt_crossings_file"]:
-                gt_file = Path(entry["gt_crossings_file"])
-                if not gt_file.exists():
-                    gt_file = manifest_dir / entry["gt_crossings_file"]
+            src_path = _resolve_manifest_path(str(entry["source_path"]), manifest_dir)
+            gt_ts = None
+            stop_ivs = None
+            if entry.get("gt_crossings_file"):
+                gt_file = Path(_resolve_manifest_path(str(entry["gt_crossings_file"]), manifest_dir))
                 gt_data = json.loads(gt_file.read_text(encoding="utf-8"))
-                gt_ts = [float(x["crossing_timestamp_sec"]) for x in gt_data["crossings"]]
-                stop_ivs = [tuple(iv) for iv in gt_data.get("stop_intervals_sec", [])]
-            else:
-                gt_ts = [float(x["crossing_timestamp_sec"]) for x in entry.get("crossings", [])]
-                stop_ivs = [tuple(iv) for iv in entry.get("stop_intervals_sec", [])]
-            extra_cli = []
-            for k_flag, k_key in (
-                ("--calib", "calibration_path"),
-                ("--line", "line_norm"),
-                ("--belt-roi", "belt_roi_norm"),
-                ("--bottle-roi", "bottle_roi_norm"),
-            ):
-                if entry.get(k_key):
-                    vals = entry[k_key]
-                    if isinstance(vals, (list, tuple)):
-                        extra_cli.extend([k_flag, *[str(v) for v in vals]])
-                    else:
-                        extra_cli.extend([k_flag, str(vals)])
+                if "crossings" in gt_data and gt_data["crossings"] is not None:
+                    gt_ts = [float(x["crossing_timestamp_sec"]) for x in gt_data["crossings"]]
+                if "stop_intervals_sec" in gt_data and gt_data["stop_intervals_sec"] is not None:
+                    stop_ivs = [(float(iv[0]), float(iv[1])) for iv in gt_data["stop_intervals_sec"]]
+            if "crossings" in entry and entry["crossings"] is not None:
+                gt_ts = [float(x["crossing_timestamp_sec"]) for x in entry["crossings"]]
+            if "stop_intervals_sec" in entry and entry["stop_intervals_sec"] is not None:
+                stop_ivs = [(float(iv[0]), float(iv[1])) for iv in entry["stop_intervals_sec"]]
+
+            extra_cli = manifest_cli
             calib_ovr = None
             cli_base = ["--source", src_path, "--imgsz", str(imgsz), "--threads", str(threads), "--no-display", *extra_cli]
             tmp_cfg = load_config(cli_base)
@@ -551,40 +684,114 @@ def _evaluate_clip_entry(
             if line.strip()
         ]
 
-    # Counting event matching (strict one-to-one with min_offset / tolerance).
-    gt_eval = match_events_to_ground_truth(cnt_rows, gt_ts, tol_sec, stop_ivs, min_offset_sec=min_off)
-    gt_n = len(gt_ts)
-    abs_err = abs(summary.confirmed_count - gt_n)
-    pct_err: float | str = round((abs_err / gt_n) * 100.0, 2) if gt_n > 0 else "N/A"
+    # Counting evaluation distinguishing missing GT (`gt_ts is None`) vs verified zero (`gt_ts == []`).
+    if gt_ts is None:
+        crossing_gt_status = "missing"
+        gt_n: int | str = "N/A"
+        abs_err: int | str = "N/A"
+        pct_err: float | str = "N/A"
+        matched_tp: int | str = "N/A"
+        missed_fn: int | str = "N/A"
+        duplicate_or_fp: int | str = "N/A"
+        precision: float | str = "N/A"
+        recall: float | str = "N/A"
+        # Still evaluate stop-interval false crossings if stop_ivs are annotated!
+        stop_ev = match_events_to_ground_truth(cnt_rows, [], tol_sec, stop_ivs or [], min_offset_sec=min_off)
+        false_counts_during_stop: int | str = stop_ev["false_counts_during_stop"] if stop_ivs is not None else "N/A"
+    else:
+        crossing_gt_status = "verified_zero" if len(gt_ts) == 0 else "verified"
+        gt_eval = match_events_to_ground_truth(cnt_rows, gt_ts, tol_sec, stop_ivs or [], min_offset_sec=min_off)
+        gt_n = len(gt_ts)
+        abs_err = abs(summary.confirmed_count - gt_n)
+        pct_err = round((abs_err / gt_n) * 100.0, 2) if gt_n > 0 else "N/A"
+        matched_tp = gt_eval["matched_tp"]
+        missed_fn = gt_eval["missed_fn"]
+        duplicate_or_fp = gt_eval["duplicate_or_fp"]
+        precision = gt_eval["precision"]
+        recall = gt_eval["recall"]
+        false_counts_during_stop = gt_eval["false_counts_during_stop"] if stop_ivs is not None else "N/A"
 
-    # Belt telemetry metrics & stop/restart delays.
+    # Belt telemetry metrics & multi-interval stop/restart evaluation.
     n_frames = len(tel_rows)
     belt_valid = [r for r in tel_rows if r["belt_state"] != "unknown" and r["belt_speed"] is not None]
     lk_cnt = sum(1 for r in belt_valid if r["belt_method"] == "lk_flow")
     pc_cnt = sum(1 for r in belt_valid if r["belt_method"] == "phase_corr")
 
+    stop_delays_all: list[float | None] = []
+    restart_delays_all: list[float | None] = []
     stop_delay: float | str = "N/A"
     restart_delay: float | str = "N/A"
-    if stop_ivs:
-        s0, s1 = stop_ivs[0]
-        first_stop = next(
-            (r["timestamp_sec"] for r in tel_rows if s0 <= r["timestamp_sec"] <= s1 and r["belt_state"] == "stopped"),
-            None,
-        )
-        if first_stop is not None:
-            stop_delay = round(first_stop - s0, 3)
-            first_res = next(
-                (r["timestamp_sec"] for r in tel_rows if r["timestamp_sec"] > s1 and r["belt_state"] in ("moving", "slow")),
+    stop_gt_status = "missing"
+    stop_intervals_total: int | str = "N/A"
+    stop_intervals_detected: int | str = "N/A"
+    missed_stop_intervals: int | str = "N/A"
+    false_stop_frames: int | str = "N/A"
+
+    if stop_ivs is not None:
+        stop_gt_status = "verified_none" if len(stop_ivs) == 0 else "verified"
+        ordered_ivs = sorted(stop_ivs, key=lambda pair: pair[0])
+        stop_intervals_total = len(ordered_ivs)
+        detected_cnt = 0
+        for idx, (s0, s1) in enumerate(ordered_ivs):
+            next_s0 = ordered_ivs[idx + 1][0] if idx + 1 < len(ordered_ivs) else float("inf")
+            first_stop = next(
+                (r["timestamp_sec"] for r in tel_rows if s0 <= r["timestamp_sec"] <= s1 and r["belt_state"] == "stopped"),
                 None,
             )
-            if first_res is not None:
-                restart_delay = round(first_res - s1, 3)
+            if first_stop is not None:
+                detected_cnt += 1
+                stop_delays_all.append(round(float(first_stop) - s0, 3))
+                first_res = next(
+                    (
+                        r["timestamp_sec"]
+                        for r in tel_rows
+                        if s1 < r["timestamp_sec"] < next_s0 and r["belt_state"] in ("moving", "slow")
+                    ),
+                    None,
+                )
+                restart_delays_all.append(round(float(first_res) - s1, 3) if first_res is not None else None)
+            else:
+                stop_delays_all.append(None)
+                restart_delays_all.append(None)
 
-    # Independent speed MAE / RMSE when deterministic or verified reference functions exist.
+        stop_intervals_detected = detected_cnt
+        missed_stop_intervals = len(ordered_ivs) - detected_cnt
+        # Count stopped detections strictly outside verified stop intervals (+0.5s restart clearance).
+        false_stop_frames = sum(
+            1
+            for r in tel_rows
+            if r["belt_state"] == "stopped"
+            and not any(s0 <= float(r["timestamp_sec"]) <= (s1 + 0.50) for s0, s1 in ordered_ivs)
+        )
+        valid_sd = [d for d in stop_delays_all if d is not None]
+        valid_rd = [d for d in restart_delays_all if d is not None]
+        if valid_sd:
+            stop_delay = round(float(np.mean(valid_sd)), 3)
+        if valid_rd:
+            restart_delay = round(float(np.mean(valid_rd)), 3)
+
+    # Independent speed MAE / RMSE (external speed reference takes precedence; else deterministic fixture).
     belt_mae: float | str = "N/A"
     belt_rmse: float | str = "N/A"
     belt_samples = 0
-    if fix is not None and fix.expected_belt_speed is not None:
+    if ref_belt_ext is not None:
+        ref_units = str(ref_belt_ext.get("units", ""))
+        if ref_units != summary.speed_units:
+            raise ValueError(
+                f"Belt reference units ({ref_units!r}) do not match clip active units ({summary.speed_units!r}) in {clip_id!r}."
+            )
+        tol_b = float(ref_belt_ext.get("timestamp_tolerance_sec", 0.06))
+        samples_b = list(ref_belt_ext.get("samples", []))
+        b_errs_ext: list[float] = []
+        for r in belt_valid:
+            exp_b = _lookup_sample_speed(samples_b, float(r["timestamp_sec"]), tol_b)
+            if exp_b is not None:
+                b_errs_ext.append(float(r["belt_speed"]) - exp_b)
+        if b_errs_ext:
+            belt_samples = len(b_errs_ext)
+            belt_mae = round(float(np.mean(np.abs(b_errs_ext))), 4)
+            belt_rmse = round(float(np.sqrt(np.mean(np.square(b_errs_ext)))), 4)
+    elif fix is not None and fix.expected_belt_speed is not None:
         b_errs: list[float] = []
         for r in belt_valid:
             ts = float(r["timestamp_sec"])
@@ -603,7 +810,55 @@ def _evaluate_clip_entry(
     rel_mae: float | str = "N/A"
     rel_rmse: float | str = "N/A"
     bottle_samples = 0
-    if fix is not None and fix.expected_bottle_speed is not None:
+    if ref_bottle_ext is not None:
+        ref_b_units = str(ref_bottle_ext.get("units", ""))
+        if ref_b_units != summary.speed_units:
+            raise ValueError(
+                f"Bottle reference units ({ref_b_units!r}) do not match clip active units ({summary.speed_units!r}) in {clip_id!r}."
+            )
+        tol_p = float(ref_bottle_ext.get("timestamp_tolerance_sec", 0.06))
+        obj_map = _resolve_physical_object_tracks(
+            list(ref_bottle_ext.get("objects", [])), cnt_rows, crossing_tol=tol_sec
+        )
+        p_errs_ext: list[float] = []
+        r_errs_ext: list[float] = []
+        for sr in spd_rows:
+            if sr["is_held"] or sr["status"] not in ("valid", "stationary") or sr["speed_value"] is None:
+                continue
+            if str(sr["units"]) != ref_b_units:
+                continue
+            tid = int(sr["track_id"])
+            cands = obj_map.get(tid, [])
+            if not cands:
+                continue
+            sess_val = str(sr["session_id"])
+            matched_obj = next(
+                (obj for (k_sess, _), obj in cands if k_sess is None or k_sess == sess_val),
+                None,
+            )
+            if matched_obj is None:
+                continue
+            ts = float(sr["timestamp_sec"])
+            exp_v = _lookup_sample_speed(list(matched_obj.get("samples", [])), ts, tol_p)
+            if exp_v is None:
+                continue
+            p_errs_ext.append(float(sr["speed_value"]) - exp_v)
+            if sr["relative_to_belt"] is not None and ref_belt_ext is not None:
+                exp_b_rel = _lookup_sample_speed(
+                    list(ref_belt_ext.get("samples", [])),
+                    ts,
+                    float(ref_belt_ext.get("timestamp_tolerance_sec", 0.06)),
+                )
+                if exp_b_rel is not None:
+                    r_errs_ext.append(float(sr["relative_to_belt"]) - (exp_v - exp_b_rel))
+        if p_errs_ext:
+            bottle_samples = len(p_errs_ext)
+            bottle_mae = round(float(np.mean(np.abs(p_errs_ext))), 4)
+            bottle_rmse = round(float(np.sqrt(np.mean(np.square(p_errs_ext)))), 4)
+        if r_errs_ext:
+            rel_mae = round(float(np.mean(np.abs(r_errs_ext))), 4)
+            rel_rmse = round(float(np.sqrt(np.mean(np.square(r_errs_ext)))), 4)
+    elif fix is not None and fix.expected_bottle_speed is not None:
         p_errs: list[float] = []
         r_errs: list[float] = []
         for sr in spd_rows:
@@ -644,18 +899,26 @@ def _evaluate_clip_entry(
         "imgsz": imgsz,
         "frames_processed": summary.frames_processed,
         "dropped_frames": summary.dropped_frames,
+        "crossing_gt_status": crossing_gt_status,
         "gt_count": gt_n,
         "system_confirmed_count": summary.confirmed_count,
         "abs_count_error": abs_err,
         "pct_count_error": pct_err,
         "uncertain_count": summary.uncertain_count,
         "reverse_count": summary.reverse_count,
-        "matched_tp": gt_eval["matched_tp"],
-        "missed_fn": gt_eval["missed_fn"],
-        "duplicate_or_fp": gt_eval["duplicate_or_fp"],
-        "precision": gt_eval["precision"],
-        "recall": gt_eval["recall"],
-        "false_counts_during_stop": gt_eval["false_counts_during_stop"],
+        "matched_tp": matched_tp,
+        "missed_fn": missed_fn,
+        "duplicate_or_fp": duplicate_or_fp,
+        "precision": precision,
+        "recall": recall,
+        "false_counts_during_stop": false_counts_during_stop,
+        "stop_gt_status": stop_gt_status,
+        "stop_intervals_total": stop_intervals_total,
+        "stop_intervals_detected": stop_intervals_detected,
+        "missed_stop_intervals": missed_stop_intervals,
+        "false_stop_frames": false_stop_frames,
+        "belt_stop_delays_sec": stop_delays_all if stop_ivs is not None else "N/A",
+        "belt_restart_delays_sec": restart_delays_all if stop_ivs is not None else "N/A",
         "belt_stop_delay_sec": stop_delay,
         "belt_restart_delay_sec": restart_delay,
         "fresh_belt_speed_coverage": round(len(belt_valid) / max(1, n_frames), 4),
@@ -684,27 +947,61 @@ def _evaluate_clip_entry(
 
 
 def assess_finetuning_need(clip_results: list[dict[str, Any]]) -> dict[str, Any]:
-    """Decide objectively whether pretrained YOLO11n needs optional domain fine-tuning."""
-    yolo_clips = [c for c in clip_results if c["detector_mode"] == "yolo11n"]
-    real_yolo_clips = [c for c in yolo_clips if c["source_provenance"] == "real"]
-    weak_clips = [
-        c["clip_id"]
-        for c in yolo_clips
-        if c["recall"] < 0.90 or c["precision"] < 0.90
+    """Decide objectively whether pretrained YOLO11n needs domain fine-tuning from observed real-clip metrics."""
+    yolo_clips = [c for c in clip_results if c.get("detector_mode") == "yolo11n"]
+    real_yolo_clips = [c for c in yolo_clips if c.get("source_provenance") == "real"]
+    syn_yolo_clips = [c for c in yolo_clips if c.get("source_provenance") != "real"]
+
+    def _is_weak(c: dict[str, Any]) -> bool:
+        rec, prec = c.get("recall"), c.get("precision")
+        has_num = isinstance(rec, (int, float)) and isinstance(prec, (int, float))
+        return has_num and (float(rec) < 0.90 or float(prec) < 0.90)
+
+    real_with_gt = [
+        c
+        for c in real_yolo_clips
+        if isinstance(c.get("recall"), (int, float)) and isinstance(c.get("precision"), (int, float))
     ]
-    needed = len(weak_clips) > 0 and len(real_yolo_clips) > 0
+    weak_real_clips = [c["clip_id"] for c in real_with_gt if _is_weak(c)]
+    weak_syn_clips = [c["clip_id"] for c in syn_yolo_clips if _is_weak(c)]
+
+    needed = len(weak_real_clips) > 0
+    if needed:
+        summary_str = "; ".join(
+            f"{c['clip_id']}(prec={c['precision']},rec={c['recall']})"
+            for c in real_with_gt
+            if c["clip_id"] in weak_real_clips
+        )
+        rationale = (
+            f"Pretrained YOLO11n degraded on labeled real clip(s): {summary_str}. "
+            "Domain fine-tuning using clip-split labeled real frames is justified."
+        )
+    elif len(real_with_gt) > 0:
+        min_prec = min(float(c["precision"]) for c in real_with_gt)
+        min_rec = min(float(c["recall"]) for c in real_with_gt)
+        rationale = (
+            f"Pretrained YOLO11n met thresholds across {len(real_with_gt)} labeled real clip(s) "
+            f"(min precision={min_prec:.3f}, min recall={min_rec:.3f}); fine-tuning is unnecessary."
+        )
+    else:
+        syn_desc = ", ".join(
+            f"{c['clip_id']}(prec={c['precision']},rec={c['recall']})"
+            for c in syn_yolo_clips
+        ) or "none"
+        rationale = (
+            f"No labeled real factory clips were evaluated yet (real_with_gt=0; real_total={len(real_yolo_clips)}; "
+            f"synthetic YOLO clips: {syn_desc}). Fine-tuning is deferred until genuine factory footage "
+            "is collected and shows real detection deficits."
+        )
+
     return {
         "finetuning_recommended": needed,
         "yolo_clips_evaluated": [c["clip_id"] for c in yolo_clips],
         "real_clips_available": len(real_yolo_clips),
-        "low_accuracy_yolo_clips": weak_clips,
-        "rationale": (
-            "Pretrained YOLO11n achieved 1.00 precision / 1.00 recall (71/71) on the synthetic clip "
-            "and no real factory labeled clips are available yet; fine-tuning solely on synthetic "
-            "footage is not justified and risks overfitting to synthetic rendering."
-            if not needed
-            else f"Detection degraded on real clip(s) {weak_clips}; collect real clip-split frames and fine-tune."
-        ),
+        "real_clips_with_verified_gt": len(real_with_gt),
+        "low_accuracy_real_yolo_clips": weak_real_clips,
+        "low_accuracy_synthetic_yolo_clips": weak_syn_clips,
+        "rationale": rationale,
     }
 
 
@@ -763,10 +1060,13 @@ def run_evaluation(
             valid_candidates = [
                 r
                 for r in imgsz_comparison
-                if r["precision"] >= min_p
-                and r["recall"] >= min_r
-                and r["false_counts_during_stop"] <= max_stop
-                and r["uncertain_count"] == 0
+                if isinstance(r["precision"], (int, float))
+                and isinstance(r["recall"], (int, float))
+                and isinstance(r["false_counts_during_stop"], int)
+                and float(r["precision"]) >= min_p
+                and float(r["recall"]) >= min_r
+                and int(r["false_counts_during_stop"]) <= max_stop
+                and int(r["uncertain_count"]) == 0
             ]
             if valid_candidates:
                 fastest = max(valid_candidates, key=lambda r: float(r["e2e_fps"]))

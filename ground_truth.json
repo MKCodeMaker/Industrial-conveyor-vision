@@ -85,11 +85,15 @@
       "calibration_mode": "homography_4pt",
       "units": "cm/s",
       "calibration_path": "calibration.json",
-      "stop_intervals_sec": [],
-      "crossings": [],
+      "direction": [1.0, 0.0],
+      "belt_roi_norm": [[0.1, 0.6], [0.9, 0.6], [0.9, 0.72], [0.1, 0.72]],
+      "bottle_roi_norm": [[0.05, 0.18], [0.95, 0.18], [0.95, 0.75], [0.05, 0.75]],
+      "line_norm": [0.5, 0.18, 0.5, 0.75],
+      "stop_intervals_sec": null,
+      "crossings": null,
       "reference_belt_speed": null,
       "reference_bottle_speed": null,
-      "notes": "Disabled template for externally captured real factory video with physical tape measurements and independent human-verified crossings."
+      "notes": "Disabled template for externally captured real factory video with camera-specific ROI/direction, optional physical calibration, verified crossing/stop intervals, and optional independent speed references."
     }
   ]
 }
