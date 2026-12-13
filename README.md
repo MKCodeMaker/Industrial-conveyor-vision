@@ -417,7 +417,6 @@ Industrial-conveyor-vision/
 │   └── evaluation/          # Planning and validation reports
 ├── tests/                   # Automated tests
 ├── output/                  # Local outputs; tracked placeholder
-├── videos/                  # Tracked placeholder for videos
 ├── requirements.txt
 ├── requirements-dev.txt
 ├── requirements-onnx.txt
