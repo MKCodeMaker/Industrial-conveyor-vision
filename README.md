@@ -78,12 +78,26 @@
 ├── tracker.yaml                  # ByteTrack thresholds aligned with detector
 ├── ground_truth.json             # Development/held-out manifest & schema
 ├── stage4_kymograph_gt.json      # Independent kymograph GT for data/conveyor.mp4
+├── verify_stages_1_4.py          # Stages 1–4 + kymograph verification runner
+├── verify_stage6.py              # Stage 6 speed & summary plot runner
+├── verify_stage7.py              # Stage 7 belt ROI/speed verification runner
 ├── requirements.txt              # Core CPU baseline dependencies
 ├── requirements-dev.txt          # Development & pytest requirements
 ├── requirements-onnx.txt         # Optional Stage 9 ONNX Runtime CPU pins
-├── STAGE4_EVALUATION.md .. STAGE10_1_EVALUATION.md
+├── pyrightconfig.json            # Portable .venv type-checking config
+├── docs/
+│   ├── development/              # Primary specification prompt pack
+│   └── evaluation/               # Stage 0–11 evaluation & planning reports
+├── output/                       # Tracked placeholder (.gitkeep); local outputs ignored
+├── videos/                       # Tracked placeholder (.gitkeep); raw videos ignored
 └── tests/                        # 97 automated unit & integration tests
 ```
+
+### Stage & Specification Documentation
+- **Primary Development Specification:** [`docs/development/Guardex_Task1_Professional_Prompt_Pack.md`](docs/development/Guardex_Task1_Professional_Prompt_Pack.md)
+- **Stage 0–3 Retrospective Planning & Reports:** [`STAGE0_PROJECT_PLANNING.md`](docs/evaluation/STAGE0_PROJECT_PLANNING.md), [`STAGE1_EVALUATION.md`](docs/evaluation/STAGE1_EVALUATION.md), [`STAGE2_EVALUATION.md`](docs/evaluation/STAGE2_EVALUATION.md), [`STAGE3_EVALUATION.md`](docs/evaluation/STAGE3_EVALUATION.md)
+- **Stage 4–10.1 Evaluation Reports:** [`STAGE4_EVALUATION.md`](docs/evaluation/STAGE4_EVALUATION.md), [`STAGE5_EVALUATION.md`](docs/evaluation/STAGE5_EVALUATION.md), [`STAGE6_EVALUATION.md`](docs/evaluation/STAGE6_EVALUATION.md), [`STAGE7_EVALUATION.md`](docs/evaluation/STAGE7_EVALUATION.md), [`STAGE8_EVALUATION.md`](docs/evaluation/STAGE8_EVALUATION.md), [`STAGE9_EVALUATION.md`](docs/evaluation/STAGE9_EVALUATION.md), [`STAGE10_EVALUATION.md`](docs/evaluation/STAGE10_EVALUATION.md), [`STAGE10_1_EVALUATION.md`](docs/evaluation/STAGE10_1_EVALUATION.md)
+- **Final Stage 11 Validation Report:** [`STAGE11_FINAL_VALIDATION.md`](docs/evaluation/STAGE11_FINAL_VALIDATION.md)
 
 ---
 
