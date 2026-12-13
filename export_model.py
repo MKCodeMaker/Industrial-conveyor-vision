@@ -24,7 +24,7 @@ from ultralytics import YOLO
 from config import AppConfig, load_config
 from detector import BottleDetectorTracker, DetectorMetrics
 from main import run_pipeline
-from verify_stages_1_4 import match_events_to_ground_truth
+from verify_counting import match_events_to_ground_truth
 
 logger = logging.getLogger(__name__)
 
@@ -390,7 +390,7 @@ def run_benchmark(
     warmup_frames: int = 20,
     repeats: int = 1,
     imgsz: int = 640,
-    gt_json: str | None = "stage4_kymograph_gt.json",
+    gt_json: str | None = "counting_ground_truth.json",
     out_json: str | None = "output/stage9_benchmark.json",
 ) -> dict[str, Any]:
     """Run controlled PyTorch vs ONNX CPU benchmark (processing-only + full with MP4 encode)."""
@@ -490,7 +490,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--source", type=str, default="data/conveyor.mp4", help="Benchmark video clip.")
     p.add_argument("--warmup-frames", type=int, default=20, help="Warm-up frames per backend trial.")
     p.add_argument("--repeats", type=int, default=1, help="Number of benchmark repeats per mode.")
-    p.add_argument("--gt-json", type=str, default="stage4_kymograph_gt.json", help="Counting GT JSON.")
+    p.add_argument("--gt-json", type=str, default="counting_ground_truth.json", help="Counting GT JSON.")
     p.add_argument("--out-json", type=str, default="output/stage9_benchmark.json", help="Benchmark JSON output.")
     return p
 

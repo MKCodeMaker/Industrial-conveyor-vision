@@ -48,10 +48,10 @@ Accordingly, `data/conveyor.mp4` stays in honest `uncalibrated` (`px/s`) mode.
 
 Reprocessed all 2,160 frames with:
 ```powershell
-.\.venv\Scripts\python.exe verify_stages_1_4.py --no-video --events-log output/stage4_verify_events.jsonl --gt-json stage4_kymograph_gt.json
+.\.venv\Scripts\python.exe verify_counting.py --no-video --events-log output/stage4_verify_events.jsonl --gt-json counting_ground_truth.json
 ```
 - **Counting & GT match:** `confirmed_count = 71`, `uncertain_count = 0`, `reverse_count = 0`, `matched_tp = 71`, `missed_fn = 0`, `duplicate_or_fp = 0`, `precision = 1.0`, `recall = 1.0`, `false_counts_during_stop = 0`.
-- **Observed CPU timing:** `detector_avg_latency_ms = 58.06 ms`, `detector_p95_latency_ms = 100.45 ms`, `end_to_end_wall_sec = 138.98 s` (`15.54 FPS`), compared to `18.70 FPS` (`115.53 s`) in the earlier Stage 4.1 `--no-video` run. Note: `verify_stages_1_4.py` does not invoke `calibration.py`; this `18.70 -> 15.54 FPS` difference reflects unisolated CPU/OS scheduling variance rather than Stage 5 calibration overhead (no controlled benchmark was run).
+- **Observed CPU timing:** `detector_avg_latency_ms = 58.06 ms`, `detector_p95_latency_ms = 100.45 ms`, `end_to_end_wall_sec = 138.98 s` (`15.54 FPS`), compared to `18.70 FPS` (`115.53 s`) in the earlier Stage 4.1 `--no-video` run. Note: `verify_counting.py` does not invoke `calibration.py`; this `18.70 -> 15.54 FPS` difference reflects unisolated CPU/OS scheduling variance rather than Stage 5 calibration overhead (no controlled benchmark was run).
 
 ## 6. Manual Calibration & Preview Commands
 

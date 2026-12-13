@@ -1,4 +1,4 @@
-"""Stage 4.1 integration tests for verify_stages_1_4.py (Findings 1, 3, 4, 5, 6)."""
+"""Stage 4.1 integration tests for verify_counting.py (Findings 1, 3, 4, 5, 6)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import pytest
 
 from config import AppConfig
 from models import BoundingBox, DiscontinuityReason, FramePacket, TimestampQuality, Track, TrackStatus
-from verify_stages_1_4 import match_events_to_ground_truth, run_verification
+from verify_counting import match_events_to_ground_truth, run_verification
 
 
 def _trk(

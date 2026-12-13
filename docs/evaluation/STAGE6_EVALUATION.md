@@ -30,7 +30,7 @@ Implemented `BottleSpeedEstimator` as deterministic pure Python with **zero Open
   - Constant `66.0 px/s` with irregular timestamps (`n=7`): `MAE = 0.000000 px/s`, `RMSE = 0.000000 px/s`.
   - Perspective-corrected `30.0 cm/s` across a `120 × 60 cm` tilted trapezoid (`n=12`): `MAE = 0.000006 cm/s`, `RMSE = 0.000007 cm/s`.
 - **Full-video `data/conveyor.mp4` check (`2,160` frames, `640x360`, uncalibrated `px/s`):**
-  - Command: `.\.venv\Scripts\python.exe verify_stage6.py --out-video output/stage6_bottle_speed_preview.mp4 --events-log output/stage6_bottle_speed_events.jsonl --plot-out output/stage6_velocity_summary.png`
+  - Command: `.\.venv\Scripts\python.exe verify_bottle_speed.py --out-video output/stage6_bottle_speed_preview.mp4 --events-log output/stage6_bottle_speed_events.jsonl --plot-out output/stage6_velocity_summary.png`
   - **Counting consistency:** `confirmed_count = 71`, `uncertain_count = 0`, `reverse_count = 0`, `matched_tp = 71`, `missed_fn = 0`, `duplicate_or_fp = 0`, `false_counts_during_stop = 0`.
   - **Speed accuracy vs. physical/reference speed:** **`N/A`** (no independent reference speed table exists for `data/conveyor.mp4`).
   - **Measurement coverage (`18,582` track observations):** `15,744` `valid` + `2,601` `stationary` + `237` `unknown` (`79` tracks × `3` warmup frames) → **`98.72%`** (`0.9872`) valid/stationary coverage.

@@ -29,7 +29,7 @@
 .\.venv\Scripts\python.exe export_model.py --weights yolo11n.pt --out yolo11n.onnx --imgsz 640 --threads 4
 
 # 2. Controlled 2-repeat CPU benchmark (headless + render/encode, 20-frame warm-up)
-.\.venv\Scripts\python.exe export_model.py --benchmark --weights yolo11n.pt --out yolo11n.onnx --source data/conveyor.mp4 --threads 4 --warmup-frames 20 --repeats 2 --gt-json stage4_kymograph_gt.json --out-json output/stage9_benchmark.json
+.\.venv\Scripts\python.exe export_model.py --benchmark --weights yolo11n.pt --out yolo11n.onnx --source data/conveyor.mp4 --threads 4 --warmup-frames 20 --repeats 2 --gt-json counting_ground_truth.json --out-json output/stage9_benchmark.json
 
 # 3. Verify package consistency and full 91-test suite
 .\.venv\Scripts\python.exe -m pip check

@@ -49,7 +49,7 @@
 .\.venv\Scripts\python.exe main.py --source data/conveyor.mp4 --imgsz 480 --out output/stage10_1_demo_480.mp4 --log output/logs/stage10_1_480.jsonl --no-display
 ```
 
-- **Counting Accuracy (`stage4_kymograph_gt.json`):** `confirmed_count = 71`, `uncertain = 0`, `reverse = 0`, `matched_tp = 71`, `missed_fn = 0`, `duplicate_or_fp = 0`, `precision = 1.0`, `recall = 1.0`, `false_counts_during_stop = 0`, `mean_signed_delay_sec = 0.328 s`, `max_abs_offset_sec = 1.1458 s`.
+- **Counting Accuracy (`counting_ground_truth.json`):** `confirmed_count = 71`, `uncertain = 0`, `reverse = 0`, `matched_tp = 71`, `missed_fn = 0`, `duplicate_or_fp = 0`, `precision = 1.0`, `recall = 1.0`, `false_counts_during_stop = 0`, `mean_signed_delay_sec = 0.328 s`, `max_abs_offset_sec = 1.1458 s`.
 - **Coverage & Units (`px/s`, uncalibrated):**
   - Fresh belt coverage: **`53.66%`** (`1,159 / 2,160`: `703 moving`, `216 slow`, `240 stopped`, `1,001 unknown`, `0` held).
   - Fresh bottle coverage: **`98.72%`** across `18,560` speed records (`0` held).

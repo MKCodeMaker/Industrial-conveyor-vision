@@ -29,7 +29,7 @@ from models import (
     Track,
     TrackStatus,
 )
-from verify_stages_1_4 import match_events_to_ground_truth
+from verify_counting import match_events_to_ground_truth
 
 logger = logging.getLogger(__name__)
 

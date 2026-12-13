@@ -203,7 +203,7 @@ python evaluate.py --manifest ground_truth.json --imgsz 640 --sweep-imgsz 640 48
 
 # Optional: export and compare inference backends
 python export_model.py --weights yolo11n.pt --out yolo11n.onnx --imgsz 640 --threads 4
-python export_model.py --benchmark --weights yolo11n.pt --out yolo11n.onnx --source data/conveyor.mp4 --imgsz 640 --threads 4 --warmup-frames 20 --repeats 2 --gt-json stage4_kymograph_gt.json --out-json output/reproduced_backend_benchmark.json
+python export_model.py --benchmark --weights yolo11n.pt --out yolo11n.onnx --source data/conveyor.mp4 --imgsz 640 --threads 4 --warmup-frames 20 --repeats 2 --gt-json counting_ground_truth.json --out-json output/reproduced_backend_benchmark.json
 ```
 
 Without local model weights, the ONNX integration test is skipped. With weights present, that test requires the ONNX dependencies. The evaluation and benchmark commands require the original development footage; a different clip needs its own reference annotations. Synthetic fixtures use supplied tracks to test measurement logic separately from model detection.
@@ -238,10 +238,10 @@ Industrial-conveyor-vision/
 ├── evaluate.py              # Evaluation and tuning
 ├── export_model.py          # Model export and benchmarking
 ├── ground_truth.json        # Evaluation manifest
-├── stage4_kymograph_gt.json # Reference crossings
-├── verify_stages_1_4.py     # Counting verification
-├── verify_stage6.py         # Bottle speed verification
-├── verify_stage7.py         # Belt speed verification
+├── counting_ground_truth.json # Reference crossings
+├── verify_counting.py       # Counting verification
+├── verify_bottle_speed.py   # Bottle speed verification
+├── verify_belt_speed.py     # Belt speed verification
 ├── docs/
 │   ├── development/         # Supporting development records
 │   ├── evaluation/          # Detailed evaluation reports

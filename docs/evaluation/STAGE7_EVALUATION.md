@@ -1,6 +1,6 @@
 # Stage 7 Evaluation Report — Independent Belt Speed Estimation
 
-> **Accuracy & Freshness Notice:** Quantitative MAE/RMSE metrics below were measured on a **deterministic synthetic textured-belt benchmark** (`verify_stage7.py` and `tests/test_belt_speed.py`), not against an independently instrumented real conveyor. On `data/conveyor.mp4`, **no verified physical dimensions or independent reference belt speed exist**, so speeds stay in `px/s` and its speed MAE/RMSE is **`N/A`**. Throughout Stage 7, valid belt coverage consists strictly of **fresh measurements (`age_seconds == 0.0`)**—`BeltSpeedEstimator` never substitutes held stale values or bottle velocities when surface tracking fails.
+> **Accuracy & Freshness Notice:** Quantitative MAE/RMSE metrics below were measured on a **deterministic synthetic textured-belt benchmark** (`verify_belt_speed.py` and `tests/test_belt_speed.py`), not against an independently instrumented real conveyor. On `data/conveyor.mp4`, **no verified physical dimensions or independent reference belt speed exist**, so speeds stay in `px/s` and its speed MAE/RMSE is **`N/A`**. Throughout Stage 7, valid belt coverage consists strictly of **fresh measurements (`age_seconds == 0.0`)**—`BeltSpeedEstimator` never substitutes held stale values or bottle velocities when surface tracking fails.
 
 ---
 
@@ -40,7 +40,7 @@ Because the previous `belt_surface_roi_norm` (`y ≈ 235.8..253.8` px) overlappe
 .\.venv\Scripts\python.exe -m pytest -v
 
 # 2. Full Stage 7 synthetic benchmark + 2,160-frame conveyor.mp4 verification
-.\.venv\Scripts\python.exe verify_stage7.py --out-video output/stage7_belt_speed_preview.mp4 --events-log output/stage7_belt_speed_events.jsonl --plot-out output/stage7_velocity_summary.png --roi-preview output/stage7_belt_roi_preview.png --gt-json stage4_kymograph_gt.json
+.\.venv\Scripts\python.exe verify_belt_speed.py --out-video output/stage7_belt_speed_preview.mp4 --events-log output/stage7_belt_speed_events.jsonl --plot-out output/stage7_velocity_summary.png --roi-preview output/stage7_belt_roi_preview.png --gt-json counting_ground_truth.json
 ```
 
 ---
@@ -51,7 +51,7 @@ Because the previous `belt_surface_roi_norm` (`y ≈ 235.8..253.8` px) overlappe
 - `.\.venv\Scripts\python.exe -m pip check` → `No broken requirements found.`
 - `.\.venv\Scripts\python.exe -m pytest -v` → **`79 passed in 5.87s`** (`0` failed, `0` skipped): `9` Stage 7 tests in `tests/test_belt_speed.py`, `11` Stage 6 tests in `tests/test_speed.py`, and `59` Stage 1–5 tests across `tests/test_calibration.py`, `tests/test_config_and_models.py`, `tests/test_counter.py`, `tests/test_detector.py`, `tests/test_verify_integration.py`, and `tests/test_video_io_and_preprocess.py`.
 
-### 4.2 Deterministic Synthetic Known-Velocity Benchmark (`verify_stage7.py`)
+### 4.2 Deterministic Synthetic Known-Velocity Benchmark (`verify_belt_speed.py`)
 Independent moving bottle (`110.0 px/s`) over a textured moving conveyor strip (`70.0 px/s`, `40.0 px/s` true relative velocity, `20` evaluated frames):
 - `belt_mae_px_s`: **`0.5529 px/s`**
 - `belt_rmse_px_s`: **`0.6267 px/s`**

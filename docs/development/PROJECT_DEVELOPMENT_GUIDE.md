@@ -1,4 +1,4 @@
-# Guardex AI — Task 1: Professional development prompt pack
+# Industrial Conveyor Vision System — Project Development Guide
 
 ## How to use
 Paste Step 0 into a new coding-agent session. Then paste one numbered step at a time. Run its tests and inspect the changed files before proceeding. Do not ask the agent to implement every step at once. Use the original assignment as the authority if any requirement differs from this pack.
@@ -6,7 +6,7 @@ Paste Step 0 into a new coding-agent session. Then paste one numbered step at a 
 ## Step 0 — Master context
 
 ```text
-Act as a senior industrial computer-vision and edge-AI engineer. Help me build Task 1, a real-time conveyor belt monitoring prototype for Guardex AI. I am using plastic bottles of different sizes, colours and transparency levels as my test objects.
+Act as a senior industrial computer-vision and edge-AI engineer. Help me build the Industrial Conveyor Vision System, a real-time conveyor belt monitoring prototype. I am using plastic bottles of different sizes, colours and transparency levels as my test objects.
 
 GOAL
 From one fixed CCTV-style camera, at a slightly off-angle viewpoint and at most 720p, output:
@@ -34,7 +34,7 @@ ARCHITECTURE AND CONSTRAINTS
 - Keep offline replay deterministic and sequential. For live input use bounded buffering; report dropped frames and reconnect discontinuities.
 
 PROJECT STRUCTURE
-guardex-task1/
+Industrial-conveyor-vision/
   config.py
   models.py          shared typed data contracts
   video_io.py

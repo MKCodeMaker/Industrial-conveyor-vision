@@ -1,6 +1,6 @@
 # Stage 0 — Project Planning & Architecture Specification
 
-> **Retrospective Documentation Notice:** This report was prepared retrospectively during final repository cleanup based on the primary specification (`Guardex_Task1_Professional_Prompt_Pack.md`), initial repository baseline (`4f70812`), and verified environment configuration. Historical chat approval timestamps and unlogged pre-implementation terminal outputs are marked `N/A`.
+> **Retrospective Documentation Notice:** This report was prepared retrospectively during final repository cleanup based on the primary specification (`PROJECT_DEVELOPMENT_GUIDE.md`), initial repository baseline (`4f70812`), and verified environment configuration. Historical chat approval timestamps and unlogged pre-implementation terminal outputs are marked `N/A`.
 
 ---
 
@@ -66,10 +66,10 @@ Guardex AI Task 1 targets a single-camera, edge-friendly CPU baseline prototype 
 | **1** | Project skeleton, configuration & contracts | `.gitignore`, `requirements*.txt`, `config.py`, `models.py`, stubs, tests |
 | **2** | Video ingestion & adaptive lighting | `video_io.py`, `preprocess.py`, lighting preview, tests |
 | **3** | Baseline detection & tracking | `detector.py`, `tracker.yaml`, geometry/track previews, tests |
-| **4 & 4.1** | Directional counting & code-review fixes | `counter.py`, `stage4_kymograph_gt.json`, `verify_stages_1_4.py`, tests |
+| **4 & 4.1** | Directional counting & code-review fixes | `counter.py`, `counting_ground_truth.json`, `verify_counting.py`, tests |
 | **5** | Belt-plane perspective calibration | `calibration.py`, homography / 2-pt / `px/s` modes, tests |
-| **6** | Individual bottle speed estimation | `speed.py`, `verify_stage6.py`, tests |
-| **7** | Independent belt speed estimation | `belt_speed.py`, `verify_stage7.py`, tests |
+| **6** | Individual bottle speed estimation | `speed.py`, `verify_bottle_speed.py`, tests |
+| **7** | Independent belt speed estimation | `belt_speed.py`, `verify_belt_speed.py`, tests |
 | **8** | Full pipeline integration & overlay | `main.py`, `overlay.py`, `tests/test_pipeline_integration.py` |
 | **9** | FP32 ONNX export & controlled benchmark | `export_model.py`, `requirements-onnx.txt`, tests |
 | **10 & 10.1** | Multi-clip evaluation, external GT & `imgsz` sweep | `evaluate.py`, `ground_truth.json`, tests |

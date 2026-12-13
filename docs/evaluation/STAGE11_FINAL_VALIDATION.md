@@ -24,7 +24,7 @@ Sources verified on disk: `output/stage11_480_comparison.json` and `output/stage
 | Stage 10.1 MP4 Demo | MP4-Encoded | None (unwarmed) | `33.29 / 74.62` | `19.31` | `3.41` | `50.90 / 102.06` | `16.34` | `71/71 TP`, `0` FP/FN/stop-FP; `53.66%` belt, `98.72%` bottle, `48.07%` rel |
 
 - **Process RSS Snapshots (not continuous intra-trial peak):** `216.26 -> 110.46 MB` (Trial A headless), `114.46 -> 100.96 MB` (Trial B MP4-encoded).
-- **Deterministic Counting & Speed Parity:** Across every `imgsz=480` run, crossing evaluation against `stage4_kymograph_gt.json` (`[-0.10 s, +1.25 s]`) stayed invariant at **`71 / 71 TP` (`1.000` precision/recall, `0` false stop counts, `mean_signed_delay = +0.328 s`, `max_abs_offset = 1.1458 s`)**, with **`66.667 px/s`** median frame bottle speed (`N/A` physical speed error due to uncalibrated synthetic footage).
+- **Deterministic Counting & Speed Parity:** Across every `imgsz=480` run, crossing evaluation against `counting_ground_truth.json` (`[-0.10 s, +1.25 s]`) stayed invariant at **`71 / 71 TP` (`1.000` precision/recall, `0` false stop counts, `mean_signed_delay = +0.328 s`, `max_abs_offset = 1.1458 s`)**, with **`66.667 px/s`** median frame bottle speed (`N/A` physical speed error due to uncalibrated synthetic footage).
 - **Run-to-Run Throughput Variance:** Observed E2E FPS spanned `11.66–25.84 FPS` (headless) and `16.34–22.42 FPS` (MP4-encoded); Trial-to-trial variance exceeds the `~2.69–3.41 ms/frame` overlay/encoding cost, so sustained `24+ FPS` with MP4 encoding cannot be guaranteed on this CPU hardware.
 
 ---

@@ -42,7 +42,7 @@ from models import (
 )
 from preprocess import LightingNormalizer
 from speed import BottleSpeedEstimator
-from verify_stages_1_4 import match_events_to_ground_truth
+from verify_counting import match_events_to_ground_truth
 from video_io import FrameSource
 
 
@@ -74,7 +74,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default="output/stage7_belt_roi_preview.png",
         help="Annotated zoomed ROI verification PNG path.",
     )
-    parser.add_argument("--gt-json", type=str, default="stage4_kymograph_gt.json", help="Optional counting GT JSON.")
+    parser.add_argument("--gt-json", type=str, default="counting_ground_truth.json", help="Optional counting GT JSON.")
     parser.add_argument("--no-video", action="store_true", help="Disable MP4 video writing.")
     return parser
 

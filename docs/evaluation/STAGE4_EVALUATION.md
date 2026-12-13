@@ -7,7 +7,7 @@
 - **Stage 1 (`config.py`, `models.py`):** Grouped, validated configuration, CLI overrides, RTSP credential redaction, normalized `[0, 1]` to fixed processed pixel-space geometry conversion, OpenCV-free typed data contracts, and explicit `CountStatus` classifications (`CONFIRMED`, `UNCERTAIN`, `REVERSE`).
 - **Stage 2 (`video_io.py`, `preprocess.py`):** Sequential offline ingestion via `FrameSource`, `SOURCE_PTS` / monotonic timestamp validation, discontinuity preservation across bounded live-buffer overwrites, and `LightingNormalizer` (adaptive CLAHE with hysteresis + unenhanced `raw_gray` preservation).
 - **Stage 3 (`detector.py`, `tracker.yaml`):** CPU baseline `yolo11n.pt` + ByteTrack (`ultralytics==8.4.231`), class mapping verification (`{39: "bottle"}`), belt ROI / minimum-area filtering, and reset-epoch session namespacing.
-- **Stage 4 & 4.1 (`counter.py`, `verify_stages_1_4.py`):** OpenCV-free `LineCounter` with oriented signed distance, dead-zone hysteresis, observed-frame confirmation, conservative 1-to-1 ID-switch reconciliation, merged-detection uncertainty flagging, active-track-protected counted-identity retention, permanent non-countability for downstream-born tracks, external `CountStatus.REVERSE` event emission, incremental JSONL logging, true `source_index` frame-gap forwarding, and consistent stream-discontinuity handling.
+- **Stage 4 & 4.1 (`counter.py`, `verify_counting.py`):** OpenCV-free `LineCounter` with oriented signed distance, dead-zone hysteresis, observed-frame confirmation, conservative 1-to-1 ID-switch reconciliation, merged-detection uncertainty flagging, active-track-protected counted-identity retention, permanent non-countability for downstream-born tracks, external `CountStatus.REVERSE` event emission, incremental JSONL logging, true `source_index` frame-gap forwarding, and consistent stream-discontinuity handling.
 
 Stages 5–10 (`calibration.py`, `speed.py`, `belt_speed.py`, `overlay.py`, `main.py`, `export_model.py`, `evaluate.py`) remain stubs and were not executed.
 
@@ -17,15 +17,15 @@ Stages 5–10 (`calibration.py`, `speed.py`, `belt_speed.py`, `overlay.py`, `mai
    - Command: `.venv\Scripts\python.exe -m pytest -v`
    - Coverage: 48 unit and integration tests across `tests/test_config_and_models.py`, `tests/test_video_io_and_preprocess.py`, `tests/test_detector.py`, `tests/test_counter.py`, and `tests/test_verify_integration.py` (mocked captures/models and synthetic tracks).
 2. **Independent `x = 50%` (`320 px`) Kymograph Ground-Truth Verification:**
-   - Method: Sliced column `x = 320` (`y = 72..248`) across all 2,160 frames of `data/conveyor.mp4` (`output/stage4_kymograph_x320.png`) independently of YOLO/ByteTrack, and verified 71 bottle crossing windows (`stage4_kymograph_gt.json`).
+   - Method: Sliced column `x = 320` (`y = 72..248`) across all 2,160 frames of `data/conveyor.mp4` (`output/stage4_kymograph_x320.png`) independently of YOLO/ByteTrack, and verified 71 bottle crossing windows (`counting_ground_truth.json`).
    - Frame-0 boundary: One pre-existing purple bottle already straddling `x = 320` at frame 0 (`bottom_center = 329.6 px`) without prior upstream observation is explicitly excluded per the counting specification.
    - Belt stoppage interval verified via belt-strip MAD (`[39.58s, 50.38s]`, frames `950–1209`).
    - Event-level matching: Order-preserving max-cardinality min-cost 1-to-1 DP matching (`match_events_to_ground_truth`) within `dt = (t_sys - t_gt) in [-0.10 s, +1.25 s]`. Justification:
      - **`-0.10 s` lower bound:** Permits small `~1–2` frame (`0.04–0.08 s`) bounding-box vs. kymograph midpoint jitter while blocking premature matches before crossing.
      - **`+1.25 s` upper bound:** `LineCounter` emits a `CONFIRMED` event only *after* a bottle traverses the `16 px` downstream dead zone (`0.025 * 640`) plus `min_downstream_observed = 2` consecutive frames. At nominal speed (`~65 px/s`) this takes `~0.25–0.35 s`; during pre-stop deceleration and restart (`~15 px/s`), physical traversal + confirmation delay reaches `+1.1458 s`, so `+1.25 s` covers the slowest physical crossing without false cross-matching.
 3. **End-to-End Stage 1–4 Clip Verification:**
-   - `--no-video` run: `.venv\Scripts\python.exe verify_stages_1_4.py --no-video --events-log output/stage4_verify_events.jsonl --kymograph-out output/stage4_kymograph_x320.png --gt-json stage4_kymograph_gt.json`
-   - Annotated MP4 run: `.venv\Scripts\python.exe verify_stages_1_4.py --out-video output/stage4_counting_preview.mp4 --events-log output/stage4_count_events.jsonl --gt-json stage4_kymograph_gt.json`
+   - `--no-video` run: `.venv\Scripts\python.exe verify_counting.py --no-video --events-log output/stage4_verify_events.jsonl --kymograph-out output/stage4_kymograph_x320.png --gt-json counting_ground_truth.json`
+   - Annotated MP4 run: `.venv\Scripts\python.exe verify_counting.py --out-video output/stage4_counting_preview.mp4 --events-log output/stage4_count_events.jsonl --gt-json counting_ground_truth.json`
 
 ## 3. Observed Results on Synthetic Footage (`data/conveyor.mp4`)
 

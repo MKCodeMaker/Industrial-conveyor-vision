@@ -25,7 +25,7 @@
       "timestamp_quality": "source_pts",
       "calibration_mode": "uncalibrated",
       "units": "px/s",
-      "gt_crossings_file": "stage4_kymograph_gt.json",
+      "gt_crossings_file": "counting_ground_truth.json",
       "reference_belt_speed": null,
       "reference_bottle_speed": null,
       "notes": "Synthetic conveyor clip (2,160 frames, 640x360 processed). Independent kymograph GT at x=320 px; no independent reference speed GT exists (speed MAE/RMSE = N/A)."

@@ -2,7 +2,7 @@
 
 ## 1. Development Origin & Specification
 
-The **Industrial Conveyor Vision System** prototype was originally developed for **Guardex AI Task 1** (Real-Time Conveyor Belt Monitoring System). That assignment context and the original staged engineering prompt pack are preserved in [`Guardex_Task1_Professional_Prompt_Pack.md`](Guardex_Task1_Professional_Prompt_Pack.md) and the evaluation reports under [`docs/evaluation/`](../evaluation/STAGE0_PROJECT_PLANNING.md) for full traceability.
+The **Industrial Conveyor Vision System** prototype was originally developed for **Guardex AI Task 1** (Real-Time Conveyor Belt Monitoring System). That assignment context and the staged engineering development guide are preserved in [`PROJECT_DEVELOPMENT_GUIDE.md`](PROJECT_DEVELOPMENT_GUIDE.md) and the evaluation reports under [`docs/evaluation/`](../evaluation/STAGE0_PROJECT_PLANNING.md) for full traceability.
 
 ---
 
