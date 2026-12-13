@@ -1,4 +1,6 @@
-# Guardex AI — Real-Time Conveyor Belt Monitoring System
+# Industrial Conveyor Vision System
+
+**Guardex AI Task 1** — Real-Time Conveyor Belt Monitoring System prototype for directional plastic bottle counting, individual bottle velocity, and independent conveyor belt speed estimation.
 
 > **Validation & Deployment Notice:** This repository contains a modular **CPU baseline prototype** tested on synthetic footage (`data/conveyor.mp4`, `640x360` processed) and deterministic synthetic test fixtures. **Genuine factory CCTV validation remains pending**, and **real-world `cm/s` physical accuracy has not yet been measured on calibrated production hardware**. Do not claim production readiness without field validation on target cameras and lighting.
 
@@ -107,8 +109,8 @@ Verified on **Windows 11, Python 3.13.5** (AMD Ryzen 5 5600H, CPU-only baseline,
 
 ```powershell
 # 1. Clone the repository and enter the workspace
-git clone https://github.com/MKCodeMaker/AI-Conveyor-Monitor.git
-cd AI-Conveyor-Monitor
+git clone https://github.com/MKCodeMaker/Industrial-conveyor-vision.git
+cd Industrial-conveyor-vision
 
 # 2. Create and activate isolated virtual environment
 python -m venv .venv
